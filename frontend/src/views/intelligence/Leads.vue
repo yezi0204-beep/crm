@@ -701,8 +701,8 @@ import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Loading, Picture } from '@element-plus/icons-vue'
 import { useRouter, useRoute } from 'vue-router'
-import api from '../api'
-import { useAuthStore } from '../stores/auth'
+import api from '../../api'
+import { useAuthStore } from '../../stores/auth'
 
 const authStore = useAuthStore()
 const router = useRouter()

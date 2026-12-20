@@ -88,7 +88,8 @@
               <div class="plan-cell" @click="editPlan(row)">
                 <template v-if="planListOf(row).length">
                   <div v-for="(p, i) in planListOf(row)" :key="i" class="plan-item">
-                    <span class="plan-date">{{ p.date || '—' }}</span>
+                    <span>{{ p.node }} · {{ p.date || '未预计' }}</span>
+                    <el-tag :type="nodeState(p).type" size="small">{{ nodeState(p).text }}</el-tag>
                     <span class="plan-amt">{{ formatMoney(p.amt) }}</span>
                   </div>
                 </template>
@@ -194,11 +195,12 @@
     </el-dialog>
 
     <!-- 回款计划编辑弹窗 -->
-    <el-dialog v-model="planDialog" title="更新回款计划" width="640px">
+    <el-dialog v-model="planDialog" title="更新回款计划" width="min(1080px, 96vw)">
       <div v-if="editingRow" class="plan-header">
         <div><strong>{{ editingRow.customer_name }}</strong> · {{ editingRow.project_name }}</div>
         <div class="plan-sub">应收账款：{{ formatMoney(editingRow.receivable) }} 元</div>
       </div>
+      <p>手工分摊仅用于催收跟踪，不修改回款账。分次收款请填写最近到账日。逾期按今天计算。</p>
       <el-table :data="planList" size="small" border>
         <el-table-column label="回款节点" width="180">
           <template #default="{ row }">
@@ -210,7 +212,16 @@
             <el-input-number v-model="row.amt" :precision="2" :min="0" :controls="false" size="small" style="width: 140px" />
           </template>
         </el-table-column>
-        <el-table-column label="预计日期" width="160">
+        <el-table-column label="约定到期日" width="160">
+          <template #default="{row}"><el-date-picker v-model="row.due" type="date" value-format="YYYY-MM-DD" size="small" style="width:140px" /></template>
+        </el-table-column>
+        <el-table-column label="已核销(元)" width="140">
+          <template #default="{row}"><el-input-number v-model="row.applied" :min="0" :max="Number(row.amt || 0)" :precision="2" :controls="false" size="small" style="width:115px" /></template>
+        </el-table-column>
+        <el-table-column label="实际收款日" width="160">
+          <template #default="{row}"><el-date-picker v-model="row.received" type="date" value-format="YYYY-MM-DD" size="small" style="width:140px" /></template>
+        </el-table-column>
+        <el-table-column label="预计 / 承诺日" width="160">
           <template #default="{ row }">
             <el-date-picker v-model="row.date" type="date" value-format="YYYY-MM-DD" size="small" style="width: 140px" />
           </template>
@@ -300,6 +311,16 @@ const planCount = (row) => {
     const plans = typeof row.payback_plan === 'string' ? JSON.parse(row.payback_plan) : row.payback_plan
     return Array.isArray(plans) ? plans.length : 0
   } catch { return 0 }
+}
+
+const nodeState = p => {
+  const balance = Math.round((Number(p.amt || 0) - Number(p.applied || 0)) * 100) / 100
+  if (!p.amt) return {type:'info', text:'待补金额'}
+  if (balance <= 0) return {type:'success', text:'已核销'}
+  if (!p.due) return {type:'info', text:'待补到期日'}
+  const now = new Date()
+  const days = (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.parse(p.due)) / 86400000
+  return days > 0 ? {type:'danger', text:'逾期 ' + days + ' 天 · ' + formatMoney(balance) + ' 元'} : {type:'warning', text:p.due + ' 到期'}
 }
 
 const planListOf = (row) => {
@@ -555,7 +576,7 @@ const editPlan = (row) => {
 const savePlan = async () => {
   savingPlan.value = true
   try {
-    const cleaned = planList.value.filter(p => p.node || p.amt || p.date)
+    const cleaned = planList.value.filter(p => p.node || p.amt || p.date || p.due || p.applied || p.received)
     const resp = await api.put(`/receivables/override/${editingRow.value.contract_id}`, {
       quarter: filterQuarter.value,
       payback_plan: cleaned,

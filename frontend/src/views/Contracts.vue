@@ -66,6 +66,14 @@
     <div class="table-container">
       <div class="table-wrapper">
         <el-table :data="filteredContracts" stripe border class="data-table" @sort-change="handleSortChange" max-height="70vh">
+          <el-table-column label="交付与收款" min-width="170">
+            <template #default="{row}">
+              <div>{{ row.total_amt > 0 && Number(row.income) >= Number(row.total_amt) ? '已足额验收' : row.income > 0 ? '部分验收' : '待验收' }} ·
+                {{ row.total_amt > 0 && Number(row.paid_amt) >= Number(row.total_amt) ? '已全额收款' : row.pending_amt > 0 ? '待回款' : row.income > 0 ? '当期结清' : '暂无应收' }}</div>
+              <el-tag v-if="row.status === '已完成' && !Number(row.is_framework) && (Number(row.income || 0) < row.total_amt || Number(row.paid_amt || 0) < row.total_amt)" type="danger">请复核结项</el-tag>
+              <el-tag v-if="!row.b_id && row.status === '执行中'" type="warning">未关联商机</el-tag>
+            </template>
+          </el-table-column>
           <template v-for="col in visibleColumnConfigs" :key="col.prop">
             <el-table-column 
               v-if="col.prop === 'total_amt'" 

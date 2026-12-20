@@ -1,13 +1,13 @@
 <template>
   <div class="intel-hub">
     <el-tabs v-model="activeTab" class="hub-tabs">
-      <el-tab-pane v-if="canViewIntel" label="📡 原始情报" name="intel">
+      <el-tab-pane lazy v-if="canViewIntel" label="📡 原始情报" name="intel">
         <Intelligence />
       </el-tab-pane>
-      <el-tab-pane v-if="canViewLeads" label="🎯 AI商机识别" name="ai-leads">
+      <el-tab-pane lazy v-if="canViewLeads" label="🎯 AI商机识别" name="ai-leads">
         <IntelligenceLeads />
       </el-tab-pane>
-      <el-tab-pane v-if="canViewLeads" label="📋 智能线索" name="leads">
+      <el-tab-pane lazy v-if="canViewLeads" label="📋 智能线索" name="leads">
         <Leads />
       </el-tab-pane>
     </el-tabs>
@@ -15,12 +15,12 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { defineAsyncComponent, ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useAuthStore } from '../stores/auth'
-import Intelligence from './Intelligence.vue'
-import IntelligenceLeads from './IntelligenceLeads.vue'
-import Leads from './Leads.vue'
+import { useAuthStore } from '../../stores/auth'
+const Intelligence = defineAsyncComponent(() => import('./Intelligence.vue'))
+const IntelligenceLeads = defineAsyncComponent(() => import('./IntelligenceLeads.vue'))
+const Leads = defineAsyncComponent(() => import('./Leads.vue'))
 
 const route = useRoute()
 const router = useRouter()

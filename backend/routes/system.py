@@ -384,148 +384,101 @@ def mark_logs_read():
 def get_alerts():
     payload = request.current_user
     username = payload['username']
-    role = payload['role']
+    cursor = get_db().cursor()
+    alerts = _open_alerts(cursor, username)
+    if alerts:
+        by_key = {item['id']: item for item in alerts}
+        marks = ','.join('?' for _ in by_key)
+        cursor.execute(f"""SELECT subject, user_id, content, next_plan, log_time
+            FROM follow_logs WHERE ref_type='alert' AND subject IN ({marks}) ORDER BY id DESC""",
+            tuple(by_key))
+        for row in cursor.fetchall():
+            item = by_key.get(row['subject'])
+            if item:
+                item.setdefault('history', []).append(dict(row))
+    return jsonify({'code': 200, 'message': 'success', 'data': {'alerts': alerts, 'count': len(alerts)}})
 
-    db = get_db()
-    cursor = db.cursor()
 
+def _open_alerts(cursor, username):
+    today = datetime.now().date()
+    end = (today + timedelta(days=7)).isoformat()
+    month = (today.replace(day=1) + timedelta(days=32)).strftime('%Y-%m')
+    all_data = user_can(username, 'data.view_all')
+    args = () if all_data else (username,)
     alerts = []
 
-    today = datetime.now().strftime('%Y-%m-%d')
-    seven_days_later = (datetime.now() + timedelta(days=7)).strftime('%Y-%m-%d')
-    # 商机预计成交日期为年月（YYYY-MM）精度，按本月及下月预警
-    this_month = datetime.now().strftime('%Y-%m')
-    next_month = (datetime.now() + timedelta(days=32)).strftime('%Y-%m')
+    def add(kind, row, title, text, due, amount=0, event=None):
+        due = str(due)[:10]
+        key = f"{event or kind}:{row['id']}:{due}"
+        field = 'business_id' if kind == 'business' else 'contract_id'
+        alerts.append({'id': key, 'type': kind, field: row['id'], 'title': title,
+                       'detail': text, 'due_date': due, 'amount': amount, 'owner': row['owner_name']})
 
-    if user_can(username, 'data.view_all'):
-        cursor.execute("""
-            SELECT c.id, c.contract_name, c.expected_income_date, c.total_amt, c.paid_amt, c.tax_amount, c.owner_id, u.name as owner_name,
-            COALESCE((SELECT SUM(acceptance_amount) FROM contract_acceptances WHERE contract_id=c.id), 0) as accepted
-            FROM contracts c
-            LEFT JOIN users u ON c.owner_id = u.username
-            WHERE c.status = '执行中' AND c.expected_income_date IS NOT NULL AND c.expected_income_date != ''
-                AND c.expected_income_date >= ? AND c.expected_income_date <= ?
-            ORDER BY expected_income_date ASC
-        """, (today, seven_days_later))
-        rows = cursor.fetchall()
-        for row in rows:
-            alerts.append({
-                'type': 'payment',
-                'title': '回款预警',
-                'detail': f"合同「{row['contract_name']}」预计回款日期即将到期",
-                'due_date': row['expected_income_date'],
-                'amount': (row['accepted'] + float(row['tax_amount'] or 0) - row['paid_amt']) if row['accepted'] else 0,
-                'owner': row['owner_name'],
-                'contract_id': row['id']
-            })
+    cursor.execute("""SELECT c.id, c.contract_name, c.expected_income_date, c.acceptance_date,
+        c.total_amt, c.paid_amt, u.name AS owner_name,
+        (SELECT SUM(a.acceptance_amount + COALESCE(a.tax_amount,0))
+         FROM contract_acceptances a WHERE a.contract_id=c.id) AS accepted
+        FROM contracts c LEFT JOIN users u ON u.username=c.owner_id
+        WHERE c.status='执行中'""" + ('' if all_data else ' AND c.owner_id=?'), args)
+    for row in cursor.fetchall():
+        name = row['contract_name']
+        due = str(row['expected_income_date'] or '')[:10]
+        accepted = float(row['accepted'] or 0)
+        balance = round(accepted - float(row['paid_amt'] or 0), 2)
+        if due and due <= end and balance > 0:
+            add('payment', row, '回款预警', f'合同「{name}」待回款', due, balance)
+        due = str(row['acceptance_date'] or '')[:10]
+        if due and today.isoformat() <= due <= end and accepted < float(row['total_amt'] or 0):
+            add('acceptance', row, '验收预警', f'合同「{name}」待验收', due)
 
-        cursor.execute("""
-            SELECT c.id, c.contract_name, c.acceptance_date, c.owner_id, u.name as owner_name
-            FROM contracts c
-            LEFT JOIN users u ON c.owner_id = u.username
-            WHERE c.status = '执行中' AND c.acceptance_date IS NOT NULL AND c.acceptance_date != ''
-                AND c.acceptance_date >= ? AND c.acceptance_date <= ?
-            ORDER BY acceptance_date ASC
-        """, (today, seven_days_later))
-        rows = cursor.fetchall()
-        for row in rows:
-            alerts.append({
-                'type': 'acceptance',
-                'title': '验收预警',
-                'detail': f"合同「{row['contract_name']}」验收日期即将到期",
-                'due_date': row['acceptance_date'],
-                'amount': 0,
-                'owner': row['owner_name'],
-                'contract_id': row['id']
-            })
+    cursor.execute("""SELECT b.id, b.title, b.status, b.predict_date, b.reject_reason, b.created_at,
+        b.source, b.probability, u.name AS owner_name,
+        EXISTS(SELECT 1 FROM follow_logs f WHERE f.ref_type='business' AND f.ref_id=b.id
+               AND f.content <> '') AS contacted
+        FROM business b LEFT JOIN users u ON u.username=b.owner_id
+        WHERE (b.status='active' OR SUBSTR(b.reject_reason,1,4)='【暂缓至')"""
+        + ('' if all_data else ' AND b.owner_id=?'), args)
+    for row in cursor.fetchall():
+        if row['status'] != 'active':
+            due = row['reject_reason'][4:14]
+            if due <= end:
+                add('business', row, '暂缓复查', row['title'], due, event='review')
+            continue
+        due = str(row['predict_date'] or '')[:7]
+        if due and due <= month and float(row['probability'] or 0) < 100:
+            add('business', row, '预计成交', row['title'], due)
+        if not row['contacted'] and (row['source'] or '').startswith('智能线索-') and row['created_at']:
+            due = datetime.fromisoformat(str(row['created_at'])).date() + timedelta(days=1)
+            add('business', row, '线索首跟', row['title'], due, event='contact')
+    return sorted(alerts, key=lambda item: item['due_date'])
 
-        cursor.execute("""
-            SELECT b.id, b.title, b.predict_date, b.owner_id, u.name as owner_name
-            FROM business b
-            LEFT JOIN users u ON b.owner_id = u.username
-            WHERE b.status = 'active' AND b.predict_date IS NOT NULL AND b.predict_date != ''
-                AND substr(b.predict_date, 1, 7) IN (?, ?)
-            ORDER BY predict_date ASC
-        """, (this_month, next_month))
-        rows = cursor.fetchall()
-        for row in rows:
-            alerts.append({
-                'type': 'business',
-                'title': '商机预警',
-                'detail': f"商机「{row['title']}」预计成交日期即将到期",
-                'due_date': row['predict_date'],
-                'amount': 0,
-                'owner': row['owner_name'],
-                'business_id': row['id']
-            })
-    else:
-        cursor.execute("""
-            SELECT c.id, c.contract_name, c.expected_income_date, c.total_amt, c.paid_amt, c.tax_amount, c.owner_id, u.name as owner_name,
-            COALESCE((SELECT SUM(acceptance_amount) FROM contract_acceptances WHERE contract_id=c.id), 0) as accepted
-            FROM contracts c
-            LEFT JOIN users u ON c.owner_id = u.username
-            WHERE c.status = '执行中' AND c.owner_id = ?
-                AND c.expected_income_date IS NOT NULL AND c.expected_income_date != ''
-                AND c.expected_income_date >= ? AND c.expected_income_date <= ?
-            ORDER BY expected_income_date ASC
-        """, (username, today, seven_days_later))
-        rows = cursor.fetchall()
-        for row in rows:
-            alerts.append({
-                'type': 'payment',
-                'title': '回款预警',
-                'detail': f"合同「{row['contract_name']}」预计回款日期即将到期",
-                'due_date': row['expected_income_date'],
-                'amount': (row['accepted'] + float(row['tax_amount'] or 0) - row['paid_amt']) if row['accepted'] else 0,
-                'owner': row['owner_name'],
-                'contract_id': row['id']
-            })
 
-        cursor.execute("""
-            SELECT c.id, c.contract_name, c.acceptance_date, c.owner_id, u.name as owner_name
-            FROM contracts c
-            LEFT JOIN users u ON c.owner_id = u.username
-            WHERE c.status = '执行中' AND c.owner_id = ?
-                AND c.acceptance_date IS NOT NULL AND c.acceptance_date != ''
-                AND c.acceptance_date >= ? AND c.acceptance_date <= ?
-            ORDER BY acceptance_date ASC
-        """, (username, today, seven_days_later))
-        rows = cursor.fetchall()
-        for row in rows:
-            alerts.append({
-                'type': 'acceptance',
-                'title': '验收预警',
-                'detail': f"合同「{row['contract_name']}」验收日期即将到期",
-                'due_date': row['acceptance_date'],
-                'amount': 0,
-                'owner': row['owner_name'],
-                'contract_id': row['id']
-            })
-
-        cursor.execute("""
-            SELECT b.id, b.title, b.predict_date, b.owner_id, u.name as owner_name
-            FROM business b
-            LEFT JOIN users u ON b.owner_id = u.username
-            WHERE b.status = 'active' AND b.owner_id = ?
-                AND b.predict_date IS NOT NULL AND b.predict_date != ''
-                AND substr(b.predict_date, 1, 7) IN (?, ?)
-            ORDER BY predict_date ASC
-        """, (username, this_month, next_month))
-        rows = cursor.fetchall()
-        for row in rows:
-            alerts.append({
-                'type': 'business',
-                'title': '商机预警',
-                'detail': f"商机「{row['title']}」预计成交日期即将到期",
-                'due_date': row['predict_date'],
-                'amount': 0,
-                'owner': row['owner_name'],
-                'business_id': row['id']
-            })
-
-    alerts.sort(key=lambda x: x['due_date'])
-
-    return jsonify({'code': 200, 'message': 'success', 'data': {'alerts': alerts, 'count': len(alerts)}})
+@system_bp.route('/api/alerts/actions', methods=['POST'])
+@token_required
+def handle_alert():
+    data = request.get_json(silent=True) or {}
+    username = request.current_user['username']
+    db = get_db()
+    cur = db.cursor()
+    alert = next((a for a in _open_alerts(cur, username) if a['id'] == data.get('id')), None)
+    if not alert:
+        return jsonify({'code': 404, 'message': '预警已关闭或不可见'})
+    action = data.get('action')
+    note = str(data.get('note') or '').strip()
+    due = data.get('next') or ''
+    if action not in ('认领', '跟进', '延期') or (action != '认领' and not note):
+        return jsonify({'code': 400, 'message': '请填写跟进结果或延期原因'})
+    if due or action == '延期':
+        try:
+            if datetime.strptime(due, '%Y-%m-%d').date() <= datetime.now().date():
+                raise ValueError
+        except (ValueError, TypeError):
+            return jsonify({'code': 400, 'message': '请选择未来跟进日期'})
+    cur.execute("""INSERT INTO follow_logs(ref_type,ref_id,user_id,subject,content,next_plan,log_time)
+        VALUES ('alert',?,?,?,?,?,CURRENT_TIMESTAMP)""",
+        (alert.get('contract_id') or alert.get('business_id'), username, alert['id'], action + ' ' + note, due))
+    db.commit()
+    return jsonify({'code': 200, 'message': '处理记录已保存'})
 
 
 # ==================== 用户偏好设置（5.6.1 多语言/多时区） ====================

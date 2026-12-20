@@ -518,8 +518,8 @@ import { ref, onMounted, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Warning } from '@element-plus/icons-vue'
-import api from '../api'
-import { useAuthStore } from '../stores/auth'
+import api from '../../api'
+import { useAuthStore } from '../../stores/auth'
 
 const route = useRoute()
 const authStore = useAuthStore()

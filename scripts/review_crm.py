@@ -88,7 +88,7 @@ with patch.object(f,'get_db',return_value=db), app.test_request_context('/',json
     assert db.execute('select amount from payment_records where id=1').fetchone()[0] == 300
 print('update and import rollback OK')
 db.execute('DROP TRIGGER fail_update')
-with patch.object(f,'get_db',return_value=db), patch.object(f,'record_operation_log'), patch.object(f,'auto_complete_if_paid_off'), app.test_request_context('/',json={'contract_id':1,'payment_date':'2026-04-02','amount':100}):
+with patch.object(f,'get_db',return_value=db), patch.object(f,'record_operation_log'), patch('services.settlement.auto_complete_if_paid_off'), app.test_request_context('/',json={'contract_id':1,'payment_date':'2026-04-02','amount':100}):
     request.current_user={'username':'a'}
     assert f.create_payment_record.__wrapped__().get_json()['code'] == 200
     assert tuple(db.execute('select (select sum(amount) from payment_records),paid_amt from contracts').fetchone()) == (400,400)

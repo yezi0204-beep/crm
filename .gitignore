@@ -65,3 +65,7 @@ logs/
 # Editor
 .vim/
 *.nvim
+
+# 本地备份与数据库导出
+*.db.bak*
+crm_backup_*.sql

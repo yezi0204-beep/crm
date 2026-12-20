@@ -220,8 +220,8 @@
           2. 必填列：合同编号、验收日期、收入<br>
           3. 可选列：合同名称、甲方、合同额、税额、验收情况、业务方向<br>
           4. 每行将创建一笔验收记录，收入即本次验收金额，金额单位为"元"<br>
-          5. 系统会检测重复：同一合同+同一验收日期已存在则该行标红，导入时自动跳过<br>
-          6. 文件内重复也会被检测（同一合同+日期出现多次）<br>
+          5. 同日多批次请填写不同的「验收单号」，单号保存在验收情况开头<br>
+          6. 同合同按单号查重，无单号记录按日期查重。历史记录补录单号前请先核对<br>
           7. 税额随本条验收记录保存（仅作用于该记录）；业务方向为合同级字段，导入时同步更新到合同
         </p>
       </div>
@@ -240,6 +240,7 @@
             <el-table-column prop="data.contract_name" label="合同名称" min-width="140" show-overflow-tooltip />
             <el-table-column prop="data.acceptance_date" label="验收日期" width="110" />
             <el-table-column prop="data.acceptance_amount" label="收入(元)" width="110" />
+            <el-table-column prop="data.document_no" label="验收单号" width="120" />
             <el-table-column prop="data.note" label="验收情况" min-width="130" show-overflow-tooltip />
             <el-table-column prop="data.business_direction" label="业务方向" width="110" show-overflow-tooltip />
             <el-table-column prop="valid" label="状态" width="80">

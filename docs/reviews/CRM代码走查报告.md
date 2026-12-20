@@ -56,7 +56,7 @@
 |---|---|---|
 |后端全目录静态扫描|排除 vendor 后 115 个 Python 文件均通过 Python 3.8.6 AST 解析，识别 467 处 route 装饰器|统计包含脚本，装饰器数量不代表实际挂载接口数。未逐接口调用|
 |前端全量构建|src 下 52 个 Vue、9 个 JS 文件。npm.cmd run build 输出到临时目录，8.73 秒完成，有体积警告|未做浏览器端到端验收|
-|已有修正回归|在 backend 下运行 python -m unittest test_permissions，2 项通过，覆盖角色拒绝优先和请求内按用户缓存|使用 SQLite 内存库，不覆盖 MySQL 方言和事务|
+|已有修正回归|在 backend 下运行 python -m unittest discover -s tests -p test_permissions.py，2 项通过，覆盖角色拒绝优先和请求内按用户缓存|使用 SQLite 内存库，不覆盖 MySQL 方言和事务|
 |专项复现|直接调用成本汇总函数及授权读取、保存函数，结果见 01、02|使用临时内存表，授权测试模拟管理身份，未走 HTTP 登录。两项为一次性实验，尚未加入自动测试|
 |变更与部署|核对当前差异、未跟踪模块及迁移 SQL|未连接生产数据库，未执行迁移或模型在线调用|
 

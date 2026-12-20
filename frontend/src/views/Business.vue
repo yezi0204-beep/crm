@@ -14,6 +14,8 @@
         <el-select v-model="statusFilter" @change="fetchBusiness" placeholder="状态筛选" class="status-filter">
           <el-option label="全部" value="all" />
           <el-option label="进行中" value="active" />
+          <el-option label="输单" value="lost" />
+          <el-option label="暂缓" value="paused" />
           <el-option label="已作废" value="deleted" />
         </el-select>
       </div>
@@ -33,6 +35,21 @@
       </div>
     </div>
 
+    <el-collapse style="margin-bottom:12px">
+      <el-collapse-item title="按来源核对签约和预测（当前筛选范围，金额单位为元）" name="channel">
+        <el-table :data="channelSummary" size="small" stripe>
+          <el-table-column prop="source" label="商机来源" min-width="140" />
+          <el-table-column prop="count" label="商机数" />
+          <el-table-column prop="contacted" label="有跟进记录" />
+          <el-table-column prop="lost" label="输单" />
+          <el-table-column prop="won" label="已签商机" />
+          <el-table-column prop="signed" label="签约额" />
+          <el-table-column prop="remaining" label="待签预算" />
+          <el-table-column prop="weighted" label="加权预测" />
+        </el-table>
+        <small>统计关联的有效非框架合同。待签预算仅含进行中且概率低于 100% 的商机，按剩余预算乘成交概率计算预测。查看输单请选择全部或输单。</small>
+      </el-collapse-item>
+    </el-collapse>
     <div v-if="hasProbFilter" class="prob-filter-bar">
       <el-tag type="warning" closable @close="clearProbFilter">
         <el-icon style="vertical-align: middle; margin-right: 4px;"><Filter /></el-icon>
@@ -63,6 +80,21 @@
               </div>
             </template>
           </el-table-column>
+          <el-table-column label="签约核对（元）" min-width="180">
+            <template #default="{row}">
+              <div>已签 {{ row.signed_amount }} · 剩余 {{ row.remaining_amount }}</div>
+              <el-tag v-if="Number(row.probability) === 100 && !row.signed_amount" type="danger">已实现，待关联合同</el-tag>
+              <el-tag v-else-if="row.signed_amount && row.probability < 100" type="warning">{{ row.remaining_amount ? '部分签约' : '已覆盖预算，请核对阶段' }}</el-tag>
+              <el-tag v-if="row.review_date" type="warning">{{ row.review_date }} 复查</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="线索首跟" min-width="135">
+            <template #default="{row}">
+              <span v-if="row.first_contact">{{ String(row.first_contact).slice(0,16) }}</span>
+              <el-tag v-else-if="row.contact_due" :type="Date.parse(row.contact_due) < Date.now() ? 'danger' : 'warning'">{{ Date.parse(row.contact_due) < Date.now() ? '超时' : '待跟进' }} {{ row.contact_due.slice(5,16).replace('T',' ') }}</el-tag>
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="predict_date" label="预计成交" min-width="120" sortable :formatter="formatPredictDate" />
           <el-table-column prop="owner_name" label="负责人" min-width="80" sortable />
           <el-table-column prop="created_at" label="创建时间" min-width="130" sortable />
@@ -80,11 +112,11 @@
               <template v-if="scope.row.status === 'active'">
                 <el-button size="small" @click="editBusiness(scope.row)">编辑</el-button>
                 <el-button size="small" type="warning" @click="showFollow(scope.row)">跟进</el-button>
-                <el-button size="small" type="danger" @click="deleteBusiness(scope.row)">作废</el-button>
+                <el-button size="small" type="danger" @click="deleteBusiness(scope.row)">结束 / 暂缓</el-button>
               </template>
               <template v-else>
-                <el-tooltip v-if="scope.row.reject_reason" :content="'作废原因：' + scope.row.reject_reason" placement="top">
-                  <span class="reject-reason-tag">作废：{{ scope.row.reject_reason }}</span>
+                <el-tooltip v-if="scope.row.reject_reason" :content="'处理原因：' + scope.row.reject_reason" placement="top">
+                  <span class="reject-reason-tag">{{ scope.row.reject_reason }}</span>
                 </el-tooltip>
                 <el-button size="small" type="success" @click="restoreBusiness(scope.row)">恢复</el-button>
               </template>
@@ -368,17 +400,22 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="showRejectModal" title="商机作废" width="500px" :close-on-click-modal="false">
+    <el-dialog v-model="showRejectModal" title="处理商机" width="500px" :close-on-click-modal="false">
       <div style="line-height:2">
-        <p style="color:#606266">确定要作废以下商机吗？</p>
+        <el-radio-group v-model="outcome">
+          <el-radio-button label="lost">输单</el-radio-button>
+          <el-radio-button label="paused">暂缓</el-radio-button>
+          <el-radio-button label="deleted">数据作废</el-radio-button>
+        </el-radio-group>
+        <el-date-picker v-if="outcome === 'paused'" v-model="reviewDate" value-format="YYYY-MM-DD" placeholder="复查日期" />
         <p style="font-weight:bold;background:#f5f7fa;padding:8px;border-radius:4px">{{ rejectRow?.title }}</p>
-        <p style="color:#f56c6c;margin-top:12px">* 请填写作废原因（必填）：</p>
+        <p style="color:#f56c6c;margin-top:12px">* 请填写处理原因（必填）：</p>
         <el-input v-model="rejectReason" type="textarea" :rows="3"
                   placeholder="例如：重复商机/信息有误/已过期/客户取消/非目标客户等" />
       </div>
       <template #footer>
         <el-button @click="showRejectModal = false">取消</el-button>
-        <el-button type="danger" :loading="rejecting" @click="confirmReject">确认作废</el-button>
+        <el-button type="danger" :loading="rejecting" @click="confirmReject">确认处理</el-button>
       </template>
     </el-dialog>
   </div>
@@ -407,6 +444,8 @@ const followLogs = ref([])
 
 // 作废相关
 const showRejectModal = ref(false)
+const outcome = ref('lost')
+const reviewDate = ref('')
 const rejectRow = ref(null)
 const rejectReason = ref('')
 const rejecting = ref(false)
@@ -436,6 +475,28 @@ const filteredBusiness = computed(() => {
   }
 
   return result
+})
+
+const channelSummary = computed(() => {
+  const groups = new Map()
+  for (const b of filteredBusiness.value) {
+    const source = b.source || '未填写'
+    if (!groups.has(source)) groups.set(source, {source, count:0, contacted:0, lost:0, won:0, signed:0, remaining:0, weighted:0})
+    const group = groups.get(source)
+    group.count++
+    if (b.first_contact) group.contacted++
+    if (b.outcome === 'lost') group.lost++
+    if (b.signed_amount > 0) group.won++
+    group.signed += Number(b.signed_amount || 0)
+    const probability = Number(b.probability || 0)
+    if (b.status === 'active' && probability < 100) {
+      group.remaining += Number(b.remaining_amount || 0)
+      group.weighted += Number(b.remaining_amount || 0) * probability / 100
+    }
+  }
+  return Array.from(groups.values(), g => ({
+    ...g, signed:g.signed.toFixed(2), remaining:g.remaining.toFixed(2), weighted:g.weighted.toFixed(2)
+  }))
 })
 
 const handleSearch = () => {}
@@ -788,6 +849,8 @@ const editBusiness = async (row) => {
 }
 
 const deleteBusiness = (row) => {
+  outcome.value = 'lost'
+  reviewDate.value = ''
   rejectRow.value = row
   rejectReason.value = ''
   showRejectModal.value = true
@@ -795,23 +858,23 @@ const deleteBusiness = (row) => {
 
 const confirmReject = async () => {
   if (!rejectReason.value.trim()) {
-    ElMessage.warning('请填写作废原因')
+    ElMessage.warning('请填写处理原因')
     return
   }
   rejecting.value = true
   try {
     const response = await api.delete(`/business/${rejectRow.value.id}`, {
-      data: { reason: rejectReason.value.trim() }
+      data: { reason: rejectReason.value.trim(), outcome: outcome.value, review_date: reviewDate.value }
     })
     if (response.code === 200) {
-      ElMessage.success('作废成功')
+      ElMessage.success('处理成功')
       showRejectModal.value = false
       fetchBusiness()
     } else {
       ElMessage.error(response.message)
     }
   } catch (error) {
-    ElMessage.error('作废失败：' + (error.response?.data?.message || error.message))
+    ElMessage.error('处理失败：' + (error.response?.data?.message || error.message))
   } finally {
     rejecting.value = false
   }

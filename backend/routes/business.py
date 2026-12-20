@@ -3,7 +3,7 @@ from extensions import (
     get_db, verify_token, record_operation_log,
     token_required, admin_required, user_can,
 )
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import logging
 
@@ -13,13 +13,17 @@ from .custom_fields import validate_ext, parse_ext
 logger = logging.getLogger(__name__)
 
 
+def _next_plan_week(today):
+    monday = today + timedelta(days=7 - today.weekday())
+    return monday.strftime('%Y-W%W')
+
+
 def auto_roll_over_plans(db):
     """自动滚动更新过期的商机周计划"""
     if getattr(g, '_plans_rolled_over', False):
         return
     
     today = datetime.now()
-    current_week_num = int(today.strftime('%W'))
     current_week_str = today.strftime('%Y-W%W')
     
     cursor = db.cursor()
@@ -31,10 +35,10 @@ def auto_roll_over_plans(db):
             SELECT id, 'weekly', plan_week, weekly_plan, CURRENT_TIMESTAMP
             FROM business
             WHERE status = 'active' AND plan_week IS NOT NULL AND plan_week != ''
-                AND CAST(SUBSTR(plan_week, 7) AS INTEGER) <= ?
+                AND plan_week <= ?
                 AND weekly_plan IS NOT NULL AND weekly_plan != ''
                 AND next_week_plan IS NOT NULL AND next_week_plan != ''
-        """, (current_week_num,))
+        """, (current_week_str,))
 
         # 2. 归档过期的 next_week_plan 到历史记录
         cursor.execute("""
@@ -42,9 +46,9 @@ def auto_roll_over_plans(db):
             SELECT id, 'next_week', plan_week, next_week_plan, CURRENT_TIMESTAMP
             FROM business
             WHERE status = 'active' AND plan_week IS NOT NULL AND plan_week != ''
-                AND CAST(SUBSTR(plan_week, 7) AS INTEGER) <= ?
+                AND plan_week <= ?
                 AND next_week_plan IS NOT NULL AND next_week_plan != ''
-        """, (current_week_num,))
+        """, (current_week_str,))
 
         # 3. 有 next_week_plan 的记录：滚动 next_week_plan → weekly_plan
         cursor.execute("""
@@ -53,18 +57,18 @@ def auto_roll_over_plans(db):
                 next_week_plan = '',
                 plan_week = ?
             WHERE status = 'active' AND plan_week IS NOT NULL AND plan_week != ''
-                AND CAST(SUBSTR(plan_week, 7) AS INTEGER) <= ?
+                AND plan_week <= ?
                 AND next_week_plan IS NOT NULL AND next_week_plan != ''
-        """, (current_week_str, current_week_num))
+        """, (current_week_str, current_week_str))
 
         # 4. 无 next_week_plan 的记录：仅更新 plan_week 到当前周，不清空 weekly_plan
         cursor.execute("""
             UPDATE business SET
                 plan_week = ?
             WHERE status = 'active' AND plan_week IS NOT NULL AND plan_week != ''
-                AND CAST(SUBSTR(plan_week, 7) AS INTEGER) <= ?
+                AND plan_week <= ?
                 AND (next_week_plan IS NULL OR next_week_plan = '')
-        """, (current_week_str, current_week_num))
+        """, (current_week_str, current_week_str))
         
         db.commit()
         g._plans_rolled_over = True
@@ -101,7 +105,7 @@ def get_business():
     auto_roll_over_plans(db)
     cursor = db.cursor()
 
-    if status == 'deleted':
+    if status in ('deleted', 'lost', 'paused'):
         db_status = 'void'
     else:
         db_status = status
@@ -147,7 +151,32 @@ def get_business():
     rows = cursor.fetchall()
     business = []
     for row in rows:
-        business.append(parse_ext(dict(row)))
+        item = parse_ext(dict(row))
+        reason = item.get('reject_reason') or ''
+        kind = 'lost' if reason.startswith('【输单】') else 'paused' if reason.startswith('【暂缓至') else 'deleted'
+        if status in ('deleted', 'lost', 'paused') and kind != status:
+            continue
+        item['outcome'] = kind if item.get('status') == 'void' else 'active'
+        if kind == 'paused':
+            item['review_date'] = reason[4:14]
+        business.append(item)
+    if business:
+        ids = [b['id'] for b in business]
+        marks = ','.join('?' for _ in ids)
+        cursor.execute(f"""SELECT b_id, SUM(total_amt) AS signed FROM contracts
+            WHERE b_id IN ({marks}) AND status NOT IN ('作废','已终止')
+            AND COALESCE(is_framework,0)=0 GROUP BY b_id""", ids)
+        signed = {r['b_id']: float(r['signed'] or 0) for r in cursor.fetchall()}
+        cursor.execute(f"""SELECT ref_id, MIN(log_time) AS first_contact FROM follow_logs
+            WHERE ref_type='business' AND ref_id IN ({marks}) AND content <> ''
+            GROUP BY ref_id""", ids)
+        contacts = {r['ref_id']: r['first_contact'] for r in cursor.fetchall()}
+        for b in business:
+            b['signed_amount'] = signed.get(b['id'], 0)
+            b['remaining_amount'] = max(0, round(float(b['amount'] or 0) - b['signed_amount'], 2))
+            b['first_contact'] = contacts.get(b['id'])
+            if (b.get('source') or '').startswith('智能线索-') and b.get('created_at'):
+                b['contact_due'] = (datetime.fromisoformat(str(b['created_at'])) + timedelta(days=1)).isoformat()
 
     return jsonify({'code': 200, 'message': 'success', 'data': business})
 
@@ -170,8 +199,7 @@ def create_business():
         plan_week = data.get('plan_week')
         if plan_week == 'auto':
             today = datetime.now()
-            current_week_num = int(today.strftime('%W'))
-            plan_week = today.strftime('%Y-W') + str(current_week_num + 1).zfill(2)
+            plan_week = _next_plan_week(today)
 
         cursor.execute("""
             INSERT INTO business (title, cust_id, stakeholder, amount, stage, probability, predict_date, source, industry, region, owner_id, address, customer_relation, weekly_plan, next_week_plan, plan_week, note, project_manager, ext_data)
@@ -240,6 +268,22 @@ def delete_business(business_id):
     if not reason:
         return jsonify({'code': 400, 'message': '请填写作废原因', 'data': None})
 
+    kind = data.get('outcome', 'deleted')
+    if kind == 'paused':
+        review = data.get('review_date') or ''
+        try:
+            if datetime.strptime(review, '%Y-%m-%d').date() <= datetime.now().date():
+                raise ValueError
+        except (ValueError, TypeError):
+            return jsonify({'code': 400, 'message': '请选择未来复查日期'})
+        reason = f'【暂缓至{review}】{reason}'
+    elif kind == 'lost':
+        reason = '【输单】' + reason
+    elif kind == 'deleted':
+        reason = '【作废】' + reason
+    else:
+        return jsonify({'code': 400, 'message': '无效的商机处理方式'})
+
     cursor = get_db().cursor()
     cursor.execute("SELECT owner_id, title, status FROM business WHERE id=?", (business_id,))
     row = cursor.fetchone()
@@ -263,11 +307,11 @@ def delete_business(business_id):
         db.commit()
 
         record_operation_log(
-            username, '作废', '商机',
-            f'作废商机：{row["title"]} 原因：{reason}'
+            username, '归档', '商机',
+            f'归档商机：{row["title"]} 原因：{reason}'
         )
 
-        return jsonify({'code': 200, 'message': '商机作废成功', 'data': {'reason': reason}})
+        return jsonify({'code': 200, 'message': '商机处理成功', 'data': {'reason': reason}})
     except Exception as e:
         db.rollback()
         return jsonify({'code': 500, 'message': str(e), 'data': None})
@@ -323,8 +367,7 @@ def update_business(business_id):
         plan_week = data.get('plan_week')
         if plan_week == 'auto':
             today = datetime.now()
-            current_week_num = int(today.strftime('%W'))
-            plan_week = today.strftime('%Y-W') + str(current_week_num + 1).zfill(2)
+            plan_week = _next_plan_week(today)
 
         new_weekly_plan = data.get('weekly_plan', '')
         new_next_week_plan = data.get('next_week_plan', '')

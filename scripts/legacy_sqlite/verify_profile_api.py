@@ -3,6 +3,7 @@
 为 yewei(主任) 生成临时 token，调用接口并打印各数据段。
 用完即删的验证脚本。
 """
+from pathlib import Path
 import sqlite3
 import uuid
 import json
@@ -11,7 +12,7 @@ import urllib.error
 import sys
 from datetime import datetime, timedelta
 
-DB_PATH = r'C:\Program Files\python\crm\crm_app.db'
+DB_PATH = str(Path(__file__).resolve().parents[2] / 'crm_app.db')
 BASE = 'http://127.0.0.1:5000'
 # 默认客户8，可通过命令行参数指定其它客户ID
 TEST_CUST_ID = int(sys.argv[1]) if len(sys.argv) > 1 else 8

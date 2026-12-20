@@ -2,7 +2,8 @@ from io import BytesIO
 from datetime import datetime
 from flask import request, jsonify
 
-from extensions import get_db, record_operation_log, token_required, user_can, auto_complete_if_paid_off
+from extensions import get_db, record_operation_log, token_required, user_can
+from services.settlement import sync_payment_total
 
 from . import finance_bp
 
@@ -96,10 +97,7 @@ def create_payment_record():
             INSERT INTO payment_records (contract_id, payment_date, amount, note)
             VALUES (?, ?, ?, ?)
         """, (data.get('contract_id'), data.get('payment_date'), data.get('amount'), data.get('note')))
-        cursor.execute("SELECT SUM(amount) as total FROM payment_records WHERE contract_id = ? FOR UPDATE", (data.get('contract_id'),))
-        total_paid = cursor.fetchone()['total'] or 0
-        cursor.execute("UPDATE contracts SET paid_amt = ? WHERE id = ?", (total_paid, data.get('contract_id')))
-        auto_complete_if_paid_off(cursor, data.get('contract_id'), strict=True)
+        sync_payment_total(cursor, data.get('contract_id'))
         db.commit()
 
         record_operation_log(username, '创建', '回款', f'创建回款记录，合同ID:{data.get("contract_id")}，金额:{data.get("amount")}')
@@ -136,10 +134,7 @@ def update_payment_record(record_id):
             SET payment_date = ?, amount = ?, note = ?
             WHERE id = ?
         """, (data.get('payment_date'), data.get('amount'), data.get('note'), record_id))
-        cursor.execute("SELECT SUM(amount) as total FROM payment_records WHERE contract_id = ? FOR UPDATE", (original_contract_id,))
-        total_paid = cursor.fetchone()['total'] or 0
-        cursor.execute("UPDATE contracts SET paid_amt = ? WHERE id = ?", (total_paid, original_contract_id))
-        auto_complete_if_paid_off(cursor, original_contract_id, strict=True)
+        sync_payment_total(cursor, original_contract_id)
         db.commit()
 
         record_operation_log(username, '编辑', '回款', f'编辑回款记录，ID:{record_id}，金额:{data.get("amount")}')
@@ -171,10 +166,7 @@ def delete_payment_record(record_id):
                 return jsonify({'code': 404, 'message': '合同不存在', 'data': None})
             cursor.execute("DELETE FROM payment_records WHERE id = ?", (record_id,))
 
-            cursor.execute("SELECT SUM(amount) as total FROM payment_records WHERE contract_id = ? FOR UPDATE", (contract_id,))
-            total_paid = cursor.fetchone()['total'] or 0
-            cursor.execute("UPDATE contracts SET paid_amt = ? WHERE id = ?", (total_paid, contract_id))
-            auto_complete_if_paid_off(cursor, contract_id, strict=True)
+            sync_payment_total(cursor, contract_id)
 
         db.commit()
 
@@ -453,10 +445,7 @@ def import_execute_payments():
                 VALUES (?, ?, ?, ?)
             """, (contract_id, payment_date, amount, note))
 
-            cursor.execute("SELECT SUM(amount) as total FROM payment_records WHERE contract_id = ? FOR UPDATE", (contract_id,))
-            total_paid = cursor.fetchone()['total'] or 0
-            cursor.execute("UPDATE contracts SET paid_amt = ? WHERE id = ?", (total_paid, contract_id))
-            auto_complete_if_paid_off(cursor, contract_id, strict=True)
+            sync_payment_total(cursor, contract_id)
 
             success_count += 1
             results.append({

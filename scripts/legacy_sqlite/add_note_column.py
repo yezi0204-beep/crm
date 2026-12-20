@@ -1,6 +1,7 @@
+from pathlib import Path
 import sqlite3
 
-conn = sqlite3.connect('../crm_app.db')
+conn = sqlite3.connect(str(Path(__file__).resolve().parents[2] / 'crm_app.db'))
 cursor = conn.cursor()
 
 try:

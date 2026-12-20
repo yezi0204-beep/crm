@@ -7,8 +7,8 @@ from flask import request, jsonify, send_from_directory
 from extensions import (
     get_db, verify_token, record_operation_log,
     token_required, admin_required, user_can, UPLOAD_DIR,
-    auto_complete_if_paid_off,
 )
+from services.settlement import auto_complete_if_paid_off
 
 from . import contracts_bp
 
@@ -114,6 +114,7 @@ def get_contracts():
                     c['acceptance_date'] = acc_date
             else:
                 acc_sum = 0
+                c['income'] = 0
             # 待回款 = 收入金额(累计验收额) + 税额 - 已回款金额 = 含税收入 - 已回款
             c['pending_amt'] = max(0, acc_sum + tax_amt - float(c.get('paid_amt') or 0))
 
@@ -1127,6 +1128,7 @@ def _sync_contract_acceptance_fields(cur, contract_id):
         "UPDATE contracts SET income=?, pending_acceptance_amount=?, acceptance_date=?, tax_amount=? WHERE id=?",
         (income_with_tax, total_amt - income_with_tax, latest_date, acc_tax, contract_id)
     )
+    auto_complete_if_paid_off(cur, contract_id, strict=True)
 
 
 @contracts_bp.route('/api/contracts/<int:contract_id>/acceptances', methods=['GET'])
@@ -1870,6 +1872,19 @@ def get_acceptance_list():
     return jsonify({'code': 200, 'data': rows})
 
 
+def _acceptance_key(contract, day, note):
+    text = str(note or '').strip()
+    if text.startswith('【验收单:') and '】' in text:
+        return contract, 'doc', text.split('】', 1)[0][5:].strip().casefold()
+    return contract, 'date', str(day)[:10]
+
+
+def _import_note(data):
+    number = str(data.get('document_no') or '').strip()
+    note = str(data.get('note') or data.get('acceptance_note') or '').strip()
+    return f'【验收单:{number}】{note}' if number else note
+
+
 @contracts_bp.route('/api/acceptances/import', methods=['POST'])
 @token_required
 def import_acceptances():
@@ -1898,8 +1913,8 @@ def import_acceptances():
     no_map = {r['contract_no']: r['id'] for r in cursor.fetchall()}
 
     # 防重复：同一合同 + 验收日期 已存在则跳过
-    cursor.execute("SELECT contract_id, acceptance_date FROM contract_acceptances")
-    existing = {(r['contract_id'], r['acceptance_date']) for r in cursor.fetchall()}
+    cursor.execute("SELECT contract_id, acceptance_date, note FROM contract_acceptances")
+    existing = {_acceptance_key(r['contract_id'], r['acceptance_date'], r['note']) for r in cursor.fetchall()}
 
     def _parse_amt(val):
         if val is None or val == '':
@@ -1949,12 +1964,13 @@ def import_acceptances():
             results.append({'row_index': row_index, 'success': False, 'message': '收入为空或为0（正数验收，负数核减）'})
             continue
 
-        if (contract_id, acc_date) in existing:
+        note = _import_note(row_data)
+        key = _acceptance_key(contract_id, acc_date, note)
+        if key in existing:
             fail_count += 1
-            results.append({'row_index': row_index, 'success': False, 'message': f'该合同已有 {acc_date} 的验收记录，跳过'})
+            results.append({'row_index': row_index, 'success': False, 'message': '验收单号或无单号验收日期重复'})
             continue
 
-        note = str(row_data.get('note') or row_data.get('acceptance_note') or '').strip()
 
         try:
             # 记录级税额：显式传入则用传入值；未传入且为该合同首条验收时继承合同现有税额，避免丢失
@@ -1973,7 +1989,7 @@ def import_acceptances():
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (contract_id, acc_date, acc_amt_yuan, tax_yuan, note, username, now)
             )
-            existing.add((contract_id, acc_date))
+            existing.add(key)
             affected_contracts.add(contract_id)
 
             # 2) 可选：更新合同级字段（业务方向）。
@@ -2051,6 +2067,7 @@ def parse_acceptance_excel():
             ('tax_amount', ['税额(元)', '税额', '税金']),
             ('acceptance_date', ['验收日期', '验收时间']),
             ('acceptance_amount', ['收入(元)', '收入', '验收金额(元)', '验收金额', '验收额(元)', '验收额', '本次验收金额']),
+            ('document_no', ['验收单号', '验收单编号', '里程碑编号']),
             ('note', ['验收情况', '验收备注', '备注', '说明']),
             ('pending_acceptance_amount', ['待验收合同额(元)', '待验收合同额', '待验收金额(元)', '待验收']),
             ('business_direction', ['业务方向']),
@@ -2115,10 +2132,10 @@ def parse_acceptance_excel():
             db = get_db()
             cur = db.cursor()
             cur.execute(
-                "SELECT c.contract_no, ca.acceptance_date FROM contract_acceptances ca "
+                "SELECT c.contract_no, ca.acceptance_date, ca.note FROM contract_acceptances ca "
                 "JOIN contracts c ON ca.contract_id = c.id WHERE c.contract_no IS NOT NULL"
             )
-            db_existing = {(r['contract_no'], r['acceptance_date']) for r in cur.fetchall()}
+            db_existing = {_acceptance_key(r['contract_no'], r['acceptance_date'], r['note']) for r in cur.fetchall()}
         except Exception:
             db_existing = set()
 
@@ -2159,12 +2176,12 @@ def parse_acceptance_excel():
                     errors.append('收入格式错误')
 
             # 重复检测：合同编号+验收日期 在数据库或本文件中已存在
-            dup_key = (contract_no, str(acc_date).strip() if acc_date else '')
+            dup_key = _acceptance_key(contract_no, acc_date, _import_note(row_data))
             if contract_no and acc_date:
                 if dup_key in db_existing:
-                    errors.append('系统中已存在该合同此日期的验收记录（重复导入）')
+                    errors.append('系统中已存在该合同此验收单或无单号日期的验收记录（重复导入）')
                 elif dup_key in file_seen:
-                    errors.append('文件内重复：该合同此日期已在本文件中出现')
+                    errors.append('文件内重复：该合同此验收单或无单号日期已在本文件中出现')
 
             valid = len(errors) == 0
             if valid:

@@ -1,8 +1,9 @@
+from pathlib import Path
 import sqlite3
 import json
 
 print("=== 1. 检查数据库中ID为63的商机 ===")
-conn = sqlite3.connect('../crm_app.db')
+conn = sqlite3.connect(str(Path(__file__).resolve().parents[2] / 'crm_app.db'))
 conn.row_factory = sqlite3.Row
 cursor = conn.cursor()
 

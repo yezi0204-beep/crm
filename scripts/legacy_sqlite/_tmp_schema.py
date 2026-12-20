@@ -1,6 +1,7 @@
+from pathlib import Path
 import sqlite3
 
-p = r'C:\Program Files\python\crm\crm_app.db'
+p = str(Path(__file__).resolve().parents[2] / 'crm_app.db')
 db = sqlite3.connect(p)
 db.row_factory = sqlite3.Row
 c = db.cursor()

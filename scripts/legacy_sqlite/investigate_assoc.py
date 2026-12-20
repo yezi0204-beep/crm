@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """调查合同-商机-客户关联现状，为画像关联逻辑重构提供依据。"""
+from pathlib import Path
 import sqlite3
 
-DB_PATH = r'C:\Program Files\python\crm\crm_app.db'
+DB_PATH = str(Path(__file__).resolve().parents[2] / 'crm_app.db')
 db = sqlite3.connect(DB_PATH)
 db.row_factory = sqlite3.Row
 c = db.cursor()

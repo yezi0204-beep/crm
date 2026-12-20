@@ -1,7 +1,7 @@
 import sys, os
-sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pathlib import Path
-for line in Path(os.path.join(os.path.dirname(__file__), '..', '.env')).read_text(encoding='utf-8').splitlines():
+for line in Path(os.path.join(os.path.dirname(__file__), '..', '..', '.env')).read_text(encoding='utf-8').splitlines():
     line = line.strip()
     if line and not line.startswith('#') and '=' in line:
         k, v = line.split('=', 1)

@@ -2,7 +2,7 @@
   <div class="alerts-container">
     <div class="page-header">
       <h2>预警通知</h2>
-      <p class="subtitle">查看即将到期的商机、合同验收和回款预警</p>
+      <p class="subtitle">跟踪线索首跟、商机复查、预计成交、验收和待回款事项</p>
     </div>
 
     <div class="alert-stats">
@@ -49,6 +49,11 @@
                   <span class="meta-item" v-if="alert.amount > 0">待回款: {{ alert.amount }}元</span>
                 </div>
               </div>
+              <div style="max-width:240px">
+                <div v-if="alert.history?.length">{{ alert.history[0].user_id }} · {{ alert.history[0].content }}</div>
+                <div v-if="alert.history?.[0]?.next_plan">下次跟进 {{ alert.history[0].next_plan }}</div>
+                <el-button link type="primary" @click="openAction(alert)">处理记录</el-button>
+              </div>
               <div class="alert-days">
                 <span :class="getDaysClass(alert.due_date)">{{ getDaysLeft(alert.due_date) }}</span>
               </div>
@@ -75,6 +80,11 @@
                   <span class="meta-item">到期日期: {{ formatDueDate(alert.due_date) }}</span>
                 </div>
               </div>
+              <div style="max-width:240px">
+                <div v-if="alert.history?.length">{{ alert.history[0].user_id }} · {{ alert.history[0].content }}</div>
+                <div v-if="alert.history?.[0]?.next_plan">下次跟进 {{ alert.history[0].next_plan }}</div>
+                <el-button link type="primary" @click="openAction(alert)">处理记录</el-button>
+              </div>
               <div class="alert-days">
                 <span :class="getDaysClass(alert.due_date)">{{ getDaysLeft(alert.due_date) }}</span>
               </div>
@@ -100,6 +110,11 @@
                   <span class="meta-item">负责人: {{ alert.owner }}</span>
                   <span class="meta-item">到期日期: {{ formatDueDate(alert.due_date) }}</span>
                 </div>
+              </div>
+              <div style="max-width:240px">
+                <div v-if="alert.history?.length">{{ alert.history[0].user_id }} · {{ alert.history[0].content }}</div>
+                <div v-if="alert.history?.[0]?.next_plan">下次跟进 {{ alert.history[0].next_plan }}</div>
+                <el-button link type="primary" @click="openAction(alert)">处理记录</el-button>
               </div>
               <div class="alert-days">
                 <span :class="getDaysClass(alert.due_date)">{{ getDaysLeft(alert.due_date) }}</span>
@@ -128,6 +143,11 @@
                   <span class="meta-item">待回款: {{ alert.amount }}元</span>
                 </div>
               </div>
+              <div style="max-width:240px">
+                <div v-if="alert.history?.length">{{ alert.history[0].user_id }} · {{ alert.history[0].content }}</div>
+                <div v-if="alert.history?.[0]?.next_plan">下次跟进 {{ alert.history[0].next_plan }}</div>
+                <el-button link type="primary" @click="openAction(alert)">处理记录</el-button>
+              </div>
               <div class="alert-days">
                 <span :class="getDaysClass(alert.due_date)">{{ getDaysLeft(alert.due_date) }}</span>
               </div>
@@ -141,6 +161,17 @@
       </el-tabs>
     </div>
   </div>
+  <el-dialog v-model="showAction" title="预警处理" width="min(520px, 95vw)">
+    <p>{{ selected?.detail }}</p>
+    <el-radio-group v-model="form.action">
+      <el-radio-button v-for="v in ['认领','跟进','延期']" :key="v" :label="v">{{ v }}</el-radio-button>
+    </el-radio-group>
+    <el-input v-model="form.note" type="textarea" maxlength="400" placeholder="跟进结果、下一步或延期原因" style="margin:12px 0" />
+    <el-date-picker v-model="form.next" value-format="YYYY-MM-DD" placeholder="下次跟进日期" />
+    <p>处理记录不会修改业务到期日。完成对应业务后，提醒自动消失。</p>
+    <p v-for="(log,i) in selected?.history" :key="i">{{ log.log_time }} · {{ log.user_id }} · {{ log.content }} {{ log.next_plan }}</p>
+    <template #footer><el-button type="primary" :loading="saving" @click="submitAction">保存处理记录</el-button></template>
+  </el-dialog>
 </template>
 
 <script setup>
@@ -148,6 +179,28 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import api from '../api'
 import { ElMessage } from 'element-plus'
 
+const selected = ref(null)
+const saving = ref(false)
+const showAction = ref(false)
+const form = ref({})
+const openAction = alert => {
+  selected.value = alert
+  form.value = {id: alert.id, action: '跟进', note: '', next: ''}
+  showAction.value = true
+}
+const submitAction = async () => {
+  saving.value = true
+  try {
+    const res = await api.post('/alerts/actions', form.value)
+    if (res.code !== 200) return ElMessage.error(res.message)
+    showAction.value = false
+    await fetchAlerts()
+  } catch (e) {
+    ElMessage.error(e.message || '保存失败')
+  } finally {
+    saving.value = false
+  }
+}
 const loading = ref(false)
 const alerts = ref([])
 const activeTab = ref('all')
@@ -194,7 +247,10 @@ const formatDueDate = (dueDate) => {
 
 const getDaysLeft = (dueDate) => {
   const today = new Date()
-  const due = new Date(dueDate)
+  const due = dueDate.length === 7
+    ? new Date(Number(dueDate.slice(0,4)), Number(dueDate.slice(5)), 0)
+    : new Date(dueDate + 'T00:00:00')
+  today.setHours(0,0,0,0)
   const diff = Math.ceil((due - today) / (1000 * 60 * 60 * 24))
   if (diff < 0) return '已过期'
   if (diff === 0) return '今天到期'
@@ -204,7 +260,10 @@ const getDaysLeft = (dueDate) => {
 
 const getDaysClass = (dueDate) => {
   const today = new Date()
-  const due = new Date(dueDate)
+  const due = dueDate.length === 7
+    ? new Date(Number(dueDate.slice(0,4)), Number(dueDate.slice(5)), 0)
+    : new Date(dueDate + 'T00:00:00')
+  today.setHours(0,0,0,0)
   const diff = Math.ceil((due - today) / (1000 * 60 * 60 * 24))
   if (diff < 0) return 'overdue'
   if (diff <= 2) return 'urgent'

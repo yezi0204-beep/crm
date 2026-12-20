@@ -184,7 +184,7 @@ const routes = [
       {
         path: 'intelligence',
         name: 'Intelligence',
-        component: () => import('../views/IntelligenceHub.vue')
+        component: () => import('../views/intelligence/IntelligenceHub.vue')
       },
       {
         path: 'intel-leads',

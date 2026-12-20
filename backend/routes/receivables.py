@@ -541,12 +541,25 @@ def save_override(contract_id):
     # payback_plan 接受 list 或 JSON 字符串
     plan_str = None
     if payback_plan is not None:
-        if isinstance(payback_plan, list):
-            plan_str = json.dumps(payback_plan, ensure_ascii=False)
-        elif isinstance(payback_plan, str):
-            plan_str = payback_plan
-        else:
-            return jsonify({'code': 400, 'message': 'payback_plan 格式错误', 'data': None})
+        try:
+            from decimal import Decimal, InvalidOperation
+            plans = json.loads(payback_plan or '[]') if isinstance(payback_plan, str) else payback_plan
+            if not isinstance(plans, list):
+                raise ValueError
+            for node in plans:
+                if not isinstance(node, dict):
+                    raise ValueError
+                for field in ('due', 'received'):
+                    if node.get(field):
+                        datetime.strptime(node[field], '%Y-%m-%d')
+                applied = Decimal(str(node.get('applied') or 0))
+                if not applied.is_finite() or applied < 0 or applied > Decimal(str(node.get('amt') or 0)):
+                    raise ValueError
+                if applied and not node.get('received'):
+                    raise ValueError
+            plan_str = json.dumps(plans, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError, InvalidOperation):
+            return jsonify({'code': 400, 'message': '请检查节点日期、核销金额及实际收款日', 'data': None})
 
     db = get_db()
     cur = db.cursor()

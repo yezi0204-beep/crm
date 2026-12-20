@@ -9,11 +9,19 @@
 - **AI**：vLLM 推理服务（本地部署 Qwen3.5-122B）+ 双引擎情报筛选（关键词 + 语义）+ LLM Gateway
 - **构建**：Vite 前端构建，Flask dev server，Nginx 反向代理（生产）
 
+## 维护入口
+
+[架构评估和优化路线](docs/架构与业务设计评估.md) · [业务流程评估](docs/reviews/CRM业务流程评估.md) · [历史走查](docs/reviews/CRM代码走查报告-复查版.md)
+
+在仓库根目录运行 `python -X utf8 scripts/review_crm.py`。进入 backend 后运行 `python -m unittest discover -s tests`。两组使用隔离数据。backend/scripts 中的诊断和迁移工具可能连接真实服务，请单独核对目标环境。
+
 ## 项目结构
 
 ```
 crm/
 ├── backend/                        # Flask 后端（端口 5000）
+│   ├── services/                   # 跨接口复用的业务规则，结算逻辑见 settlement.py
+│   ├── tests/                      # 隔离单元测试
 │   ├── app.py                      # 应用入口 / 路由注册 / 调度器启动
 │   ├── db.py                       # 数据库封装（SQL→MySQL 方言适配、Decimal/float 转换）
 │   ├── extensions.py               # token_required / user_can / 操作日志等扩展
@@ -49,6 +57,7 @@ crm/
 │   │   ├── router/index.js         # 路由 + 菜单权限
 │   │   ├── stores/                 # Pinia（auth / settings）
 │   │   ├── views/                  # 页面组件
+│   │   │   ├── intelligence/       # 情报中心及按需加载的三个子页面
 │   │   │   ├── Layout.vue          # 主布局 + 顶部消息中心
 │   │   │   ├── Dashboard.vue       # 驾驶舱（含当日/次日应用中心工作计划）
 │   │   │   ├── Cockpit.vue         # AI 驾驶舱
@@ -67,6 +76,9 @@ crm/
 │   │   └── locales/                # 中/英 i18n
 │   ├── vite.config.js
 │   └── package.json
+├── docs/reviews/                   # 历史走查和业务评估
+├── scripts/                        # 回归检查，旧 SQLite 工具归档在 legacy_sqlite/
+├── nginx.conf                      # 前端静态资源、API 和上传代理
 ├── .env.example                    # MYSQL_HOST / MYSQL_USER / MYSQL_PASSWORD 等
 └── readme.md
 ```
@@ -75,7 +87,7 @@ crm/
 
 ### 环境前置
 
-- Python 3.8+（依赖 `backend/vendor/` 内嵌，无需额外 pip）
+- Python 3.8+（基础依赖见 `backend/requirements.txt`，读取根目录 .env 还需 python-dotenv）
 - Node.js 18+
 - MySQL 8.0（远端实例 `10.200.100.108:3308`，`crm` 库，账号见 `.env`）
 - （可选）vLLM 推理服务（`http://10.200.100.74:8000/v1`），开启 AI 能力
@@ -86,7 +98,7 @@ crm/
 cd backend
 python app.py
 # Flask dev server 监听 http://0.0.0.0:5000
-# 首次启动自动建表（91 张）并启动 scheduler（情报采集 + LLM 商机分析）
+# 启动时校验 MySQL 表结构，缺表请先核对迁移脚本。默认启动 scheduler（情报采集 + LLM 商机分析）
 ```
 
 ### 前端

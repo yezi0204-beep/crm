@@ -10,6 +10,7 @@ import threading
 from datetime import datetime, timedelta
 from collections import defaultdict
 
+from services.settlement import auto_complete_if_paid_off  # 兼容旧导入路径
 import db as _db
 from db import open_db  # noqa: F401  请求上下文外（调度器/线程池）使用
 
@@ -45,25 +46,6 @@ def get_db():
 
 def close_db(error=None):
     _db.close_db(error)
-
-
-def auto_complete_if_paid_off(cursor, contract_id, *, strict=False):
-    """待回款归零的执行中合同自动标记为已完成。
-
-    在回款新增/编辑/删除/导入及合同编辑（改合同额）后调用。
-    待回款 = 收入金额(累计验收额) + 税额 - 已回款金额 = 含税收入 - 已回款；仅处理有验收记录的合同。
-    """
-    try:
-        cursor.execute("""
-            UPDATE contracts SET status='已完成'
-            WHERE id=? AND status='执行中'
-              AND COALESCE((SELECT SUM(acceptance_amount) FROM contract_acceptances WHERE contract_id=contracts.id), 0) > 0
-              AND COALESCE((SELECT SUM(acceptance_amount) FROM contract_acceptances WHERE contract_id=contracts.id), 0) + COALESCE(tax_amount, 0) - COALESCE(paid_amt, 0) <= 0
-        """, (contract_id,))
-    except Exception as e:
-        if strict:
-            raise
-        print(f"[auto_complete] 合同 {contract_id} 回款完成状态联动失败: {e}")
 
 
 # 迁移脚本建立的完整表清单（MySQL 硬切换后 schema 唯一来源是迁移脚本）
