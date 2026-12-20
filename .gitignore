@@ -47,6 +47,9 @@ backend/crypto_keys/
 *.swo
 *~
 
+# AI 工具本地缓存
+.workbuddy/
+
 # OS
 .DS_Store
 Thumbs.db
