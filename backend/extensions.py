@@ -47,7 +47,7 @@ def close_db(error=None):
     _db.close_db(error)
 
 
-def auto_complete_if_paid_off(cursor, contract_id):
+def auto_complete_if_paid_off(cursor, contract_id, *, strict=False):
     """待回款归零的执行中合同自动标记为已完成。
 
     在回款新增/编辑/删除/导入及合同编辑（改合同额）后调用。
@@ -61,6 +61,8 @@ def auto_complete_if_paid_off(cursor, contract_id):
               AND COALESCE((SELECT SUM(acceptance_amount) FROM contract_acceptances WHERE contract_id=contracts.id), 0) + COALESCE(tax_amount, 0) - COALESCE(paid_amt, 0) <= 0
         """, (contract_id,))
     except Exception as e:
+        if strict:
+            raise
         print(f"[auto_complete] 合同 {contract_id} 回款完成状态联动失败: {e}")
 
 
@@ -84,8 +86,8 @@ EXPECTED_TABLES = [
     'raw_intelligence', 'receivable_overrides', 'receivable_snapshots',
     'role_permissions', 'sales_alerts', 'scraped_leads',
     'ticket_messages', 'ticket_surveys', 'tickets', 'tokens', 'user_hourly_rate',
-    'user_preferences', 'user_roles', 'users', 'visits', 'work_hours',
-    'work_summary_records',
+    'user_menu_grants', 'user_preferences', 'user_roles', 'users', 'visits', 'work_hours',
+    'work_summary_records', 'project_external_costs',
 ]
 
 
@@ -102,26 +104,31 @@ def ensure_tables():
             'WHERE TABLE_SCHEMA = DATABASE()')
         existing = {r[0] for r in cur.fetchall()}
         missing = [t for t in EXPECTED_TABLES if t not in existing]
+        required = {
+            'user_menu_grants': 'username menu_key data_scope granted_by created_at',
+            'project_external_costs': 'id contract_id cost_type title counterparty amount paid_amount occur_date remark created_by created_at',
+        }
+        migration = 'backend/migrations/menu_grants_external_costs.sql'
+        if set(missing).intersection(required):
+            raise RuntimeError(f'MySQL 缺表 {missing}，请先核对基础表，再执行 {migration}')
         if missing:
             raise RuntimeError(
                 f"MySQL 缺少 {len(missing)} 张表: {missing}。"
                 f"请先执行: python backend/scripts/migrate_sqlite_to_mysql.py")
+        for table, fields in required.items():
+            cur.execute("SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+                        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?", (table,))
+            absent = set(fields.split()) - {r[0] for r in cur.fetchall()}
+            if absent:
+                raise RuntimeError(f'{table} 缺列 {sorted(absent)}，请对照 {migration} 补齐，建表脚本不会修改已有表')
         print(f"[ensure_tables] MySQL 表结构校验通过（{len(EXPECTED_TABLES)} 张表齐全）")
     finally:
         conn.close()
 
 
 
-def get_user_permissions(username):
-    """查询用户全部权限点（主角色 + user_roles 多角色 + 部门伪角色并集）。
-
-    请求上下文内通过 g 缓存，每请求最多查询一次数据库。
-    """
-    from flask import has_request_context
-    if has_request_context():
-        cached = getattr(g, '_rbac_perms', None)
-        if cached is not None:
-            return cached
+def get_role_permissions(username):
+    """仅按角色（主角色 + user_roles + 部门伪角色）计算权限点，不含菜单授权。"""
     db = get_db()
     cursor = db.cursor()
     cursor.execute("SELECT role FROM user_roles WHERE username = ?", (username,))
@@ -134,19 +141,53 @@ def get_user_permissions(username):
         if u['department']:
             roles.add(f"dept:{u['department']}")
     perms = set()
-    for role in roles:
-        cursor.execute("SELECT permission_code FROM role_permissions WHERE role_code = ?", (role,))
+    if not roles:
+        return perms
+    placeholders = ', '.join('?' for _ in roles)
+    cursor.execute(
+        f"SELECT permission_code FROM role_permissions WHERE role_code IN ({placeholders})",
+        tuple(roles))
+    denied = set()
+    for row in cursor.fetchall():
+        code = row['permission_code']
+        if code.startswith('-'):
+            denied.add(code[1:])
+        else:
+            perms.add(code)
+    return perms - denied
+
+
+def get_user_permissions(username):
+    """查询用户全部权限点（角色权限 + 菜单目录授权）。
+
+    请求上下文内通过 g 缓存，同一用户只计算一次。
+    """
+    from flask import has_request_context
+    if has_request_context():
+        cache = g.setdefault('_rbac_perms', {})
+        if username in cache:
+            return cache[username]
+    perms = get_role_permissions(username)
+
+    # 菜单目录授权（应用中心主任为指定用户单独开放的菜单）折算为权限点
+    try:
+        from menu_catalog import MENU_PERM_MAP, SCOPE_PERM_MAP
+        cursor = get_db().cursor()
+        cursor.execute(
+            "SELECT menu_key, COALESCE(data_scope, 'self') AS scope FROM user_menu_grants WHERE username = ?",
+            (username,))
         for r in cursor.fetchall():
-            code = r['permission_code']
-            # 以 "-" 开头的权限点表示拒绝（deny）：从并集中扣除。
-            # 用于部门伪角色（如 dept:技术中心）收窄其继承角色的权限范围。
-            if isinstance(code, str) and code.startswith('-'):
-                perms.discard(code[1:])
-            else:
+            for code in MENU_PERM_MAP.get(r['menu_key'], []):
                 perms.add(code)
+            # 数据范围授权（如拜访排班「所有人数据」）
+            for code in SCOPE_PERM_MAP.get((r['menu_key'], r['scope']), []):
+                perms.add(code)
+    except Exception as e:
+        print(f"[RBAC] 读取菜单授权失败: {e}")
+
     perms = sorted(perms)
     if has_request_context():
-        g._rbac_perms = perms
+        cache[username] = perms
     return perms
 
 

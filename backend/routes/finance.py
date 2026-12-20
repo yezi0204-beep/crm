@@ -89,16 +89,17 @@ def create_payment_record():
     cursor = db.cursor()
 
     try:
+        cursor.execute("SELECT id FROM contracts WHERE id = ? FOR UPDATE", (data.get('contract_id'),))
+        if not cursor.fetchone():
+            return jsonify({'code': 404, 'message': '合同不存在', 'data': None})
         cursor.execute("""
             INSERT INTO payment_records (contract_id, payment_date, amount, note)
             VALUES (?, ?, ?, ?)
         """, (data.get('contract_id'), data.get('payment_date'), data.get('amount'), data.get('note')))
-        db.commit()
-
-        cursor.execute("SELECT SUM(amount) as total FROM payment_records WHERE contract_id = ?", (data.get('contract_id'),))
+        cursor.execute("SELECT SUM(amount) as total FROM payment_records WHERE contract_id = ? FOR UPDATE", (data.get('contract_id'),))
         total_paid = cursor.fetchone()['total'] or 0
         cursor.execute("UPDATE contracts SET paid_amt = ? WHERE id = ?", (total_paid, data.get('contract_id')))
-        auto_complete_if_paid_off(cursor, data.get('contract_id'))
+        auto_complete_if_paid_off(cursor, data.get('contract_id'), strict=True)
         db.commit()
 
         record_operation_log(username, '创建', '回款', f'创建回款记录，合同ID:{data.get("contract_id")}，金额:{data.get("amount")}')
@@ -120,11 +121,14 @@ def update_payment_record(record_id):
     cursor = db.cursor()
 
     try:
-        cursor.execute("SELECT contract_id FROM payment_records WHERE id = ?", (record_id,))
+        cursor.execute("SELECT contract_id FROM payment_records WHERE id = ? FOR UPDATE", (record_id,))
         row = cursor.fetchone()
         if not row:
             return jsonify({'code': 404, 'message': '回款记录不存在', 'data': None})
 
+        cursor.execute("SELECT id FROM contracts WHERE id = ? FOR UPDATE", (row['contract_id'],))
+        if not cursor.fetchone():
+            return jsonify({'code': 404, 'message': '合同不存在', 'data': None})
         original_contract_id = row['contract_id']
 
         cursor.execute("""
@@ -132,12 +136,10 @@ def update_payment_record(record_id):
             SET payment_date = ?, amount = ?, note = ?
             WHERE id = ?
         """, (data.get('payment_date'), data.get('amount'), data.get('note'), record_id))
-        db.commit()
-
-        cursor.execute("SELECT SUM(amount) as total FROM payment_records WHERE contract_id = ?", (original_contract_id,))
+        cursor.execute("SELECT SUM(amount) as total FROM payment_records WHERE contract_id = ? FOR UPDATE", (original_contract_id,))
         total_paid = cursor.fetchone()['total'] or 0
         cursor.execute("UPDATE contracts SET paid_amt = ? WHERE id = ?", (total_paid, original_contract_id))
-        auto_complete_if_paid_off(cursor, original_contract_id)
+        auto_complete_if_paid_off(cursor, original_contract_id, strict=True)
         db.commit()
 
         record_operation_log(username, '编辑', '回款', f'编辑回款记录，ID:{record_id}，金额:{data.get("amount")}')
@@ -159,17 +161,20 @@ def delete_payment_record(record_id):
     cursor = db.cursor()
 
     try:
-        cursor.execute("SELECT contract_id FROM payment_records WHERE id = ?", (record_id,))
+        cursor.execute("SELECT contract_id FROM payment_records WHERE id = ? FOR UPDATE", (record_id,))
         row = cursor.fetchone()
         if row:
             contract_id = row['contract_id']
 
+            cursor.execute("SELECT id FROM contracts WHERE id = ? FOR UPDATE", (contract_id,))
+            if not cursor.fetchone():
+                return jsonify({'code': 404, 'message': '合同不存在', 'data': None})
             cursor.execute("DELETE FROM payment_records WHERE id = ?", (record_id,))
 
-            cursor.execute("SELECT SUM(amount) as total FROM payment_records WHERE contract_id = ?", (contract_id,))
+            cursor.execute("SELECT SUM(amount) as total FROM payment_records WHERE contract_id = ? FOR UPDATE", (contract_id,))
             total_paid = cursor.fetchone()['total'] or 0
             cursor.execute("UPDATE contracts SET paid_amt = ? WHERE id = ?", (total_paid, contract_id))
-            auto_complete_if_paid_off(cursor, contract_id)
+            auto_complete_if_paid_off(cursor, contract_id, strict=True)
 
         db.commit()
 
@@ -424,6 +429,7 @@ def import_execute_payments():
             fail_count += 1
             continue
 
+        cursor.execute("SAVEPOINT payment_row")
         try:
             if duplicate_id and duplicate_action == 'keep_existing':
                 results.append({
@@ -434,18 +440,23 @@ def import_execute_payments():
                 success_count += 1
                 continue
 
+            cursor.execute("SELECT id FROM contracts WHERE id = ? FOR UPDATE", (contract_id,))
+            if not cursor.fetchone():
+                raise ValueError('合同不存在')
             if duplicate_id and duplicate_action == 'replace':
-                cursor.execute("DELETE FROM payment_records WHERE id = ?", (duplicate_id,))
+                cursor.execute("DELETE FROM payment_records WHERE id = ? AND contract_id = ?", (duplicate_id, contract_id))
+                if not cursor.rowcount:
+                    raise ValueError('待替换的回款记录不存在或合同不匹配')
 
             cursor.execute("""
                 INSERT INTO payment_records (contract_id, payment_date, amount, note)
                 VALUES (?, ?, ?, ?)
             """, (contract_id, payment_date, amount, note))
 
-            cursor.execute("SELECT SUM(amount) as total FROM payment_records WHERE contract_id = ?", (contract_id,))
+            cursor.execute("SELECT SUM(amount) as total FROM payment_records WHERE contract_id = ? FOR UPDATE", (contract_id,))
             total_paid = cursor.fetchone()['total'] or 0
             cursor.execute("UPDATE contracts SET paid_amt = ? WHERE id = ?", (total_paid, contract_id))
-            auto_complete_if_paid_off(cursor, contract_id)
+            auto_complete_if_paid_off(cursor, contract_id, strict=True)
 
             success_count += 1
             results.append({
@@ -454,12 +465,16 @@ def import_execute_payments():
                 'message': '导入成功' if not duplicate_id else '替换成功'
             })
         except Exception as e:
+            cursor.execute("ROLLBACK TO SAVEPOINT payment_row")
             fail_count += 1
             results.append({
                 'row_index': row_index,
                 'success': False,
                 'message': str(e)
             })
+
+        finally:
+            cursor.execute("RELEASE SAVEPOINT payment_row")
 
     db.commit()
 

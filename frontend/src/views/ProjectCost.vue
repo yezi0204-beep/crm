@@ -66,6 +66,11 @@
 
         <!-- 导出 Excel -->
         <el-button :loading="exporting" @click="handleExport">导出 Excel</el-button>
+
+        <!-- 采购 / 技术外协明细（自动计入实际成本） -->
+        <el-button @click="openExternal('procurement')">采购明细</el-button>
+        <el-button @click="openExternal('outsource')">技术外协明细</el-button>
+        <el-button type="primary" plain @click="openLedger">成本明细账</el-button>
       </template>
 
       <div v-if="current" class="contract-meta">
@@ -102,6 +107,125 @@
         <el-button @click="rejectDialog = false">取消</el-button>
         <el-button type="danger" :loading="rejecting" @click="confirmReject">确认驳回</el-button>
       </template>
+    </el-dialog>
+
+    <!-- 采购 / 技术外协明细 -->
+    <el-dialog
+      v-model="extDialog"
+      :title="extType === 'procurement' ? '采购明细' : '技术外协明细'"
+      width="920px" top="6vh"
+    >
+      <div class="ext-summary">
+        <span>合计金额：<b>¥{{ fmt(extTotals.amount) }}</b></span>
+        <span>已付：<b>¥{{ fmt(extTotals.paid) }}</b></span>
+        <span class="ext-tip">保存后自动计入实际成本中的「{{ extType === 'procurement' ? '采购费' : '外协费' }}」，项目成本与毛利同步更新</span>
+      </div>
+
+      <el-table :data="extList" size="small" border v-loading="extLoading" max-height="320">
+        <el-table-column prop="title" label="事项名称" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="counterparty" :label="extType === 'procurement' ? '供应商' : '外协单位'" min-width="150" show-overflow-tooltip />
+        <el-table-column label="金额(元)" width="120" align="right">
+          <template #default="{ row }">{{ fmt(row.amount) }}</template>
+        </el-table-column>
+        <el-table-column label="已付(元)" width="120" align="right">
+          <template #default="{ row }">{{ fmt(row.paid_amount) }}</template>
+        </el-table-column>
+        <el-table-column label="付款进度" width="100" align="center">
+          <template #default="{ row }">
+            <el-tag size="small" :type="Number(row.paid_amount) >= Number(row.amount) ? 'success' : (Number(row.paid_amount) > 0 ? 'warning' : 'info')" effect="plain">
+              {{ Number(row.amount) > 0 ? ((Number(row.paid_amount) / Number(row.amount)) * 100).toFixed(0) : 0 }}%
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="occur_date" label="发生日期" width="110" />
+        <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
+        <el-table-column label="操作" width="110" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="editExtItem(row)">编辑</el-button>
+            <el-button link type="danger" @click="deleteExtItem(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="ext-form">
+        <el-input v-model="extForm.title" placeholder="事项名称（必填）" style="width: 190px" maxlength="200" />
+        <el-input v-model="extForm.counterparty" :placeholder="extType === 'procurement' ? '供应商' : '外协单位'" style="width: 150px" maxlength="200" />
+        <el-input-number v-model="extForm.amount" :min="0" :precision="2" :controls="false" placeholder="金额" style="width: 120px" />
+        <el-input-number v-model="extForm.paid_amount" :min="0" :precision="2" :controls="false" placeholder="已付" style="width: 110px" />
+        <el-date-picker v-model="extForm.occur_date" type="date" value-format="YYYY-MM-DD" placeholder="发生日期" style="width: 140px" />
+        <el-input v-model="extForm.remark" placeholder="备注" style="width: 150px" maxlength="500" />
+        <el-button type="primary" :loading="extSaving" @click="saveExtItem">{{ extForm.id ? '保存修改' : '添加' }}</el-button>
+        <el-button v-if="extForm.id" @click="resetExtForm">取消</el-button>
+      </div>
+    </el-dialog>
+
+    <!-- 成本明细账（项目开始后的实际成本流水） -->
+    <el-dialog v-model="ledgerDialog" title="项目成本明细账" width="1000px" top="5vh">
+      <div class="ledger-toolbar">
+        <el-date-picker
+          v-model="ledgerRange"
+          type="daterange"
+          value-format="YYYY-MM-DD"
+          start-placeholder="开始日期"
+          end-placeholder="结束日期"
+          style="width: 280px"
+          @change="loadLedger"
+        />
+        <el-button @click="clearLedgerRange">全部日期</el-button>
+        <span class="ledger-hint">
+          项目签订日期：{{ ledgerContract.sign_date || '—' }}
+          <template v-if="ledgerContract.contract_no">｜编号：{{ ledgerContract.contract_no }}</template>
+        </span>
+        <div class="ledger-spacer"></div>
+        <el-button :loading="ledgerLoading" @click="loadLedger">刷新</el-button>
+        <el-button type="primary" :disabled="!ledgerItems.length" @click="exportLedger">导出 CSV</el-button>
+      </div>
+
+      <div class="ledger-summary">
+        <div class="ls-card" v-for="c in ledgerCards" :key="c.label">
+          <div class="ls-label">{{ c.label }}</div>
+          <div class="ls-value">{{ fmt(c.value) }}</div>
+        </div>
+        <div class="ls-card ls-total">
+          <div class="ls-label">累计成本合计</div>
+          <div class="ls-value">¥{{ fmt(ledgerSummary.total) }}</div>
+        </div>
+      </div>
+
+      <el-table
+        :data="ledgerItems"
+        size="small"
+        border
+        v-loading="ledgerLoading"
+        max-height="440"
+        empty-text="所选区间暂无成本记录"
+      >
+        <el-table-column prop="display_date" label="日期" width="110" />
+        <el-table-column prop="category" label="类别" width="110" />
+        <el-table-column prop="summary" label="摘要" min-width="260" show-overflow-tooltip />
+        <el-table-column label="金额(元)" width="130" align="right">
+          <template #default="{ row }">{{ fmt(row.amount) }}</template>
+        </el-table-column>
+        <el-table-column label="累计(元)" width="140" align="right">
+          <template #default="{ row }">
+            <span v-if="row.cumulative == null" style="color:#c0c4cc">—</span>
+            <span v-else>{{ fmt(row.cumulative) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="已付(元)" width="110" align="right">
+          <template #default="{ row }">
+            <span v-if="row.paid == null" style="color:#c0c4cc">—</span>
+            <span v-else>{{ fmt(row.paid) }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div v-if="ledgerItems.length" class="ledger-foot">
+        共 {{ ledgerSummary.item_count }} 条记录，累计成本 <b>¥{{ fmt(ledgerSummary.total) }}</b>
+        <template v-if="Number(ledgerSummary.labor_hours) > 0">｜人工工时 {{ ledgerSummary.labor_hours }} 小时</template>
+        <template v-if="Number(ledgerSummary.paid_total) > 0">｜采购外协已付 ¥{{ fmt(ledgerSummary.paid_total) }}</template>
+        <span class="ledger-tip">人工按月度工时分摊，采购/技术外协按逐笔明细，其余按项目实际成本汇总</span>
+      </div>
     </el-dialog>
 
     <div v-if="!contractId" class="empty-tip">
@@ -257,7 +381,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
 import { useAuthStore } from '../stores/auth'
 
@@ -290,7 +414,191 @@ const drafter = computed(() =>
 // 驳回弹窗
 const rejectDialog = ref(false)
 const rejectStage = ref('dept')
+
+// ===== 采购 / 技术外协明细 =====
+const extDialog = ref(false)
+const extType = ref('procurement')
+const extList = ref([])
+const extTotals = ref({ amount: 0, paid: 0 })
+const extSaving = ref(false)
+const extLoading = ref(false)
+const extForm = reactive({ id: null, title: '', counterparty: '', amount: 0, paid_amount: 0, occur_date: '', remark: '' })
+
+const resetExtForm = () => Object.assign(extForm, {
+  id: null, title: '', counterparty: '', amount: 0, paid_amount: 0, occur_date: '', remark: ''
+})
+
+const loadExtList = async () => {
+  if (!contractId.value) return
+  extLoading.value = true
+  try {
+    const res = await api.get(`/projects/${contractId.value}/external-costs`, { type: extType.value })
+    if (res.code === 200) {
+      extList.value = res.data.items || []
+      extTotals.value = (res.data.totals || {})[extType.value] || { amount: 0, paid: 0 }
+    }
+  } finally {
+    extLoading.value = false
+  }
+}
+
+const openExternal = async (type) => {
+  if (!current.value) return
+  extType.value = type
+  resetExtForm()
+  extDialog.value = true
+  await loadExtList()
+}
+
+// 明细保存后同步实际成本（无需重载整个项目，避免丢失未保存的计划成本编辑）
+const applyExtTotals = (totals) => {
+  if (!totals || !totals.amount) return
+  actualForm.actual_cost_procurement = Number(totals.amount.procurement) || 0
+  actualForm.actual_cost_outsource = Number(totals.amount.outsource) || 0
+}
+
+const saveExtItem = async () => {
+  if (!extForm.title.trim()) { ElMessage.warning('请填写事项名称'); return }
+  if (!(Number(extForm.amount) > 0)) { ElMessage.warning('请填写金额'); return }
+  if (Number(extForm.paid_amount) > Number(extForm.amount)) { ElMessage.warning('已付金额不能大于金额'); return }
+  extSaving.value = true
+  try {
+    const payload = {
+      title: extForm.title.trim(),
+      counterparty: extForm.counterparty,
+      amount: extForm.amount,
+      paid_amount: extForm.paid_amount,
+      occur_date: extForm.occur_date || null,
+      remark: extForm.remark,
+    }
+    const res = extForm.id
+      ? await api.put(`/external-costs/${extForm.id}`, payload)
+      : await api.post(`/projects/${contractId.value}/external-costs`, { ...payload, cost_type: extType.value })
+    if (res.code === 200) {
+      ElMessage.success(extForm.id ? '已保存' : '已添加')
+      applyExtTotals(res.data && res.data.totals)
+      resetExtForm()
+      await loadExtList()
+    } else {
+      ElMessage.error(res.message || '保存失败')
+    }
+  } finally {
+    extSaving.value = false
+  }
+}
+
+const editExtItem = (row) => {
+  Object.assign(extForm, {
+    id: row.id,
+    title: row.title || '',
+    counterparty: row.counterparty || '',
+    amount: Number(row.amount) || 0,
+    paid_amount: Number(row.paid_amount) || 0,
+    occur_date: row.occur_date || '',
+    remark: row.remark || '',
+  })
+}
+
+const deleteExtItem = async (row) => {
+  try {
+    await ElMessageBox.confirm(`确认删除「${row.title}」？删除后项目实际成本会自动扣减。`, '提示', { type: 'warning' })
+  } catch { return }
+  const res = await api.delete(`/external-costs/${row.id}`)
+  if (res.code === 200) {
+    ElMessage.success('已删除')
+    applyExtTotals(res.data && res.data.totals)
+    await loadExtList()
+  } else {
+    ElMessage.error(res.message || '删除失败')
+  }
+}
 const rejectReason = ref('')
+
+// ===== 成本明细账 =====
+const ledgerDialog = ref(false)
+const ledgerLoading = ref(false)
+const ledgerItems = ref([])
+const ledgerSummary = ref({})
+const ledgerContract = ref({})
+const ledgerRange = ref([])
+
+const ledgerCards = computed(() => {
+  const s = ledgerSummary.value || {}
+  return [
+    { label: '人工成本', value: s.labor || 0 },
+    { label: '采购费', value: s.procurement || 0 },
+    { label: '外协费', value: s.outsource || 0 },
+    { label: '差旅费', value: s.travel || 0 },
+    { label: '业务招待费', value: s.entertain || 0 },
+    { label: '管理费', value: s.manage || 0 },
+    { label: '其他费用', value: s.other || 0 },
+    { label: '税费', value: s.tax || 0 },
+  ]
+})
+
+const loadLedger = async () => {
+  if (!contractId.value) return
+  ledgerLoading.value = true
+  try {
+    const params = {}
+    if (Array.isArray(ledgerRange.value) && ledgerRange.value.length === 2) {
+      params.start_date = ledgerRange.value[0]
+      params.end_date = ledgerRange.value[1]
+    }
+    const res = await api.get(`/projects/${contractId.value}/cost-ledger`, params)
+    if (res.code === 200) {
+      ledgerContract.value = res.data.contract || {}
+      ledgerItems.value = res.data.items || []
+      ledgerSummary.value = res.data.summary || {}
+    } else {
+      ElMessage.error(res.message || '加载成本明细账失败')
+    }
+  } finally {
+    ledgerLoading.value = false
+  }
+}
+
+const openLedger = async () => {
+  if (!current.value) return
+  const signDate = current.value.sign_date ? String(current.value.sign_date).slice(0, 10) : ''
+  const today = new Date().toISOString().slice(0, 10)
+  ledgerRange.value = signDate ? [signDate, today] : []
+  ledgerContract.value = {}
+  ledgerItems.value = []
+  ledgerSummary.value = {}
+  ledgerDialog.value = true
+  await loadLedger()
+}
+
+const clearLedgerRange = () => {
+  ledgerRange.value = []
+  loadLedger()
+}
+
+const exportLedger = () => {
+  const esc = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`
+  const rows = [['日期', '类别', '摘要', '金额(元)', '累计(元)', '已付(元)']]
+  ledgerItems.value.forEach((r) => {
+    rows.push([
+      r.display_date || '',
+      r.category || '',
+      r.summary || '',
+      Number(r.amount || 0).toFixed(2),
+      r.cumulative == null ? '' : Number(r.cumulative).toFixed(2),
+      r.paid == null ? '' : Number(r.paid).toFixed(2),
+    ])
+  })
+  rows.push(['', '', '合计', Number(ledgerSummary.value.total || 0).toFixed(2), '',
+    Number(ledgerSummary.value.paid_total || 0).toFixed(2)])
+  const csv = '\ufeff' + rows.map((r) => r.map(esc).join(',')).join('\r\n')
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `成本明细账_${ledgerContract.value.contract_name || contractId.value}.csv`
+  a.click()
+  URL.revokeObjectURL(url)
+}
 
 // 当前用户角色判断（审批权限）
 const isOwner = computed(() => current.value?.owner_id === authStore.username)
@@ -777,4 +1085,59 @@ onMounted(loadContracts)
   color: #909399;
   font-size: 12px;
 }
+
+.ext-summary {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: #303133;
+}
+.ext-summary b { color: #f56c6c; }
+.ext-tip { margin-left: auto; color: #909399; font-size: 12px; }
+.ext-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed #ebeef5;
+}
+
+/* 成本明细账 */
+.ledger-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.ledger-hint { color: #909399; font-size: 12px; }
+.ledger-spacer { flex: 1; }
+.ledger-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.ls-card {
+  flex: 1 1 100px;
+  min-width: 96px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #f7f8fa;
+  border: 1px solid #ebeef5;
+}
+.ls-card .ls-label { font-size: 12px; color: #909399; }
+.ls-card .ls-value { margin-top: 4px; font-size: 15px; font-weight: 600; color: #303133; }
+.ls-card.ls-total { background: #fdf6ec; border-color: #f5dab1; }
+.ls-card.ls-total .ls-value { color: #e6a23c; }
+.ledger-foot {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #606266;
+}
+.ledger-foot b { color: #f56c6c; }
+.ledger-tip { margin-left: 8px; color: #909399; }
 </style>

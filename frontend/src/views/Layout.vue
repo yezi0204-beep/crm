@@ -77,7 +77,7 @@
             <span class="menu-icon">🧾</span>
             <span>两金明细表</span>
           </el-menu-item>
-          <el-menu-item index="/visits">
+          <el-menu-item index="/visits" v-if="has('visit.view')">
             <span class="menu-icon">📅</span>
             <span>{{ t('menuItem.visits') }}</span>
           </el-menu-item>
@@ -116,6 +116,10 @@
           <el-menu-item index="/tender-analysis" v-if="has('intel.view') || has('intel.leads')">
             <span class="menu-icon">📑</span>
             <span>招标文件研判</span>
+          </el-menu-item>
+          <el-menu-item index="/performance-match" v-if="has('intel.view') || has('intel.leads')">
+            <span class="menu-icon">🎖️</span>
+            <span>业绩智能匹配</span>
           </el-menu-item>
           <el-menu-item index="/customer-profiles" v-if="has('intel.profile')">
             <span class="menu-icon">🏢</span>
@@ -165,7 +169,7 @@
             <span class="menu-icon">📨</span>
             <span>市场任务单</span>
           </el-menu-item>
-          <el-menu-item index="/rd-projects">
+          <el-menu-item index="/rd-projects" v-if="has('rd.view')">
             <span class="menu-icon">🧪</span>
             <span>自研项目</span>
           </el-menu-item>
@@ -200,6 +204,10 @@
           <el-menu-item index="/users" v-if="has('system.admin')">
             <span class="menu-icon">👥</span>
             <span>{{ t('menuItem.users') }}</span>
+          </el-menu-item>
+          <el-menu-item index="/menu-grants" v-if="has('system.admin') || isAppCenterDirector">
+            <span class="menu-icon">🔐</span>
+            <span>菜单授权</span>
           </el-menu-item>
           <el-menu-item index="/data-sources" v-if="has('system.admin') || has('data.view_all')">
             <span class="menu-icon">📡</span>
@@ -429,6 +437,11 @@ const isHrRole = computed(() =>
 // 技术中心主任：仅保留项目管理（工时/项目列表）与售后服务，隐藏销售/营销/AI情报/资源/人事考核/系统管理及项目成本核算
 const isRestrictedDirector = computed(() =>
   authStore.role === '主任' && authStore.department === '技术中心'
+)
+
+// 应用中心主任：可进入「菜单授权」为指定用户单独开放菜单
+const isAppCenterDirector = computed(() =>
+  authStore.role === '主任' && (authStore.department || '').startsWith('应用')
 )
 
 const isCollapsed = ref(false)

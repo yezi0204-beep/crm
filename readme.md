@@ -68,7 +68,6 @@ crm/
 │   ├── vite.config.js
 │   └── package.json
 ├── .env.example                    # MYSQL_HOST / MYSQL_USER / MYSQL_PASSWORD 等
-├── docker-compose.yml              # 生产部署（前端 Nginx + 后端 Flask）
 └── readme.md
 ```
 
@@ -166,6 +165,7 @@ mysql -h <host> -P <port> -u <user> -p --default-character-set=utf8mb4 crm \
 | 工时分摊 | ⏱️ 人事考核 / WorkCost.vue | dept_month_costs + dept_hour_allocations |
 | 季度考核 | 📊 人事考核 / QuarterlyAssessment.vue | S/A/B/C/D 五档、校准系数 |
 | AI 情报中心 | 📡 AI情报中心 | 情报与线索、招标文件研判、客户画像、竞争对手分析、AI 日报、任务监控、标签与能力 |
+| 业绩智能匹配 | 🎖️ AI情报中心 / PerformanceMatch.vue | 需求文本或上传招标文件 → 抽取业绩要求 → 关键词初筛合同 → LLM 逐条评分与引用理由，支持近 3/5 年窗口 |
 | 知识库 | 📚 Knowledge.vue | 条目管理、向量搜索、批量上传不自动分析 |
 | 消息中心 | 顶部 🔔 | 销售提醒 / 审批待办 / 业务到期 / 系统日志；新消息弹窗 + 铃铛抖动 + 60s 轮询 |
 | 操作日志 | /operation-logs | 分页 + 模块/操作类型筛选 |

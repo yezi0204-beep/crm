@@ -402,7 +402,7 @@ def update_contract_cost(contract_id):
 
     db = get_db()
     cursor = db.cursor()
-    cursor.execute("SELECT id, contract_name, contract_no, cost_status, owner_id FROM contracts WHERE id=?", (contract_id,))
+    cursor.execute("SELECT id, contract_name, contract_no, cost_status, owner_id FROM contracts WHERE id=? FOR UPDATE", (contract_id,))
     row = cursor.fetchone()
     if not row:
         return jsonify({'code': 404, 'message': '合同不存在', 'data': None})
@@ -442,8 +442,10 @@ def update_contract_cost(contract_id):
 
     # 实际列
     if has_actual:
+        cursor.execute("SELECT DISTINCT cost_type FROM project_external_costs WHERE contract_id = ? FOR UPDATE", (contract_id,))
+        managed = {'actual_cost_' + r['cost_type'] for r in cursor.fetchall()}
         for f in ACTUAL_COST_FIELDS:
-            if f not in data:
+            if f not in data or f in managed:
                 continue
             try:
                 v = round(_num(data.get(f), 0), 2)
@@ -1749,6 +1751,42 @@ def upload_contract_file():
     db.commit()
 
     return jsonify({'code': 200, 'message': '文件上传成功', 'data': {'file_path': f"uploads/contracts/{filename}"}})
+
+
+@contracts_bp.route('/api/contracts/<int:contract_id>/file', methods=['DELETE'])
+@token_required
+def delete_contract_file(contract_id):
+    """删除合同附件：清空字段并移除物理文件。"""
+    file_type = request.args.get('file_type')
+    if file_type not in ('contract', 'tech'):
+        return jsonify({'code': 400, 'message': '无效的文件类型', 'data': None})
+
+    column = 'contract_file_path' if file_type == 'contract' else 'tech_agreement_file_path'
+    db = get_db()
+    row = db.execute(f"SELECT {column} AS path FROM contracts WHERE id = ?", (contract_id,)).fetchone()
+    if not row:
+        return jsonify({'code': 404, 'message': '合同不存在', 'data': None})
+
+    db.execute(f"UPDATE contracts SET {column} = NULL WHERE id = ?", (contract_id,))
+    db.commit()
+
+    stored = row['path'] or ''
+    if stored:
+        target = os.path.join(UPLOAD_DIR, os.path.basename(stored))
+        try:
+            if os.path.isfile(target):
+                os.remove(target)
+        except OSError:
+            from flask import current_app
+            current_app.logger.exception("合同附件清理失败 contract=%s file=%s", contract_id, stored)
+            record_operation_log(request.current_user['username'], '清理失败', '合同附件',
+                                 f'合同ID {contract_id} 已解除关联，需清理文件 {stored}')
+            return jsonify({'code': 500, 'message': '附件已解除关联，文件清理失败，请联系管理员', 'data': None})
+
+    label = '合同文本' if file_type == 'contract' else '技术协议'
+    record_operation_log(request.current_user['username'], '删除', '合同附件',
+                         f"合同ID {contract_id} 删除{label}：{stored}")
+    return jsonify({'code': 200, 'message': '附件已删除', 'data': None})
 
 
 @contracts_bp.route('/api/contracts/test-download', methods=['GET'])

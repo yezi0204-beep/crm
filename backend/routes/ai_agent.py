@@ -536,6 +536,14 @@ def ai_agent_stream():
     # 多轮对话上下文（前端传入最近若干轮 user/assistant 消息）
     history = data.get('history') or []
 
+    # SSE 生成器内无请求上下文，权限需在此处提前解析
+    from extensions import user_can
+    can_view_all = False
+    try:
+        can_view_all = user_can(username, 'data.view_all')
+    except Exception:
+        can_view_all = False
+
     from config import USE_LLM
 
     def generate():
@@ -577,7 +585,7 @@ def ai_agent_stream():
 
             from .misc import process_question_llm_stream
             # process_question_llm_stream 是 generator，直接 yield 每一条 SSE 事件
-            for event in process_question_llm_stream(text, cursor, username, history):
+            for event in process_question_llm_stream(text, cursor, username, history, can_view_all):
                 yield event
 
         except Exception as e:

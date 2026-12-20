@@ -242,6 +242,16 @@ const routes = [
         path: 'tender-analysis',
         name: 'TenderAnalysis',
         component: () => import('../views/TenderAnalysis.vue')
+      },
+      {
+        path: 'performance-match',
+        name: 'PerformanceMatch',
+        component: () => import('../views/PerformanceMatch.vue')
+      },
+      {
+        path: 'menu-grants',
+        name: 'MenuGrants',
+        component: () => import('../views/MenuGrants.vue')
       }
     ]
   }
@@ -280,6 +290,23 @@ router.beforeEach(async (to, from, next) => {
     return
   }
 
+  // 菜单目录授权：系统管理员或应用中心主任
+  const isAppCenterDirector = authStore.role === '主任' && (authStore.department || '').startsWith('应用')
+  if (to.path === '/menu-grants' && !authStore.has('system.admin') && !isAppCenterDirector) {
+    next('/dashboard')
+    return
+  }
+
+  if (to.path === '/visits' && !authStore.has('visit.view')) {
+    next('/dashboard')
+    return
+  }
+
+  if (to.path === '/rd-projects' && !authStore.has('rd.view')) {
+    next('/dashboard')
+    return
+  }
+
   if (to.path === '/leads' && !authStore.has('leads.view_all')) {
     next('/dashboard')
     return
@@ -302,7 +329,7 @@ router.beforeEach(async (to, from, next) => {
       // 营销管理
       '/marketing',
       // AI情报中心
-      '/cockpit', '/intelligence', '/tender-analysis', '/customer-profiles', '/competitor-analysis',
+      '/cockpit', '/intelligence', '/tender-analysis', '/performance-match', '/customer-profiles', '/competitor-analysis',
       '/task-monitor', '/daily-report', '/business-tags', '/enterprises',
       // 资源管理
       '/pool',
@@ -312,7 +339,7 @@ router.beforeEach(async (to, from, next) => {
       '/appraisal', '/quarterly-assessment', '/work-cost',
       // 系统管理
       '/users', '/data-sources', '/alerts', '/search', '/qa', '/knowledge',
-      '/qualifications', '/smart-import', '/operation-logs',
+      '/qualifications', '/smart-import', '/operation-logs', '/menu-grants',
     ]
     if (blocked.includes(to.path)) {
       next('/workhours')

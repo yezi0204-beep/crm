@@ -79,7 +79,50 @@ def _current_quarter():
     return _quarter_of(date.today())
 
 
-def _fetch_contract_rows(cursor):
+def _prev_quarter(quarter):
+    """'2026Q1' → '2025Q4'"""
+    try:
+        year, q = int(quarter[:4]), int(quarter[5])
+    except (ValueError, IndexError):
+        return None
+    return f'{year - 1}Q4' if q == 1 else f'{year}Q{q - 1}'
+
+
+def _inherit_previous_overrides(cur, quarter):
+    """把上一季度的人工填报继承到本季度（仅限本季度快照内存在的合同）。
+
+    已存在的本季度填报不覆盖（COALESCE 保留现值），保证幂等且不冲掉人工修改。
+    Returns: 继承的合同数
+    """
+    prev = _prev_quarter(quarter)
+    if not prev:
+        return 0
+    cur.execute("SELECT COUNT(*) AS n FROM receivable_overrides WHERE quarter = ?", (prev,))
+    if not (cur.fetchone()['n'] or 0):
+        return 0
+    cur.execute("""
+        INSERT INTO receivable_overrides
+          (quarter, contract_id, customer_nature, cust_risk, payback_risk, payback_plan,
+           updated_by, updated_at)
+        SELECT ?, o.contract_id, o.customer_nature, o.cust_risk, o.payback_risk, o.payback_plan,
+               o.updated_by, o.updated_at
+        FROM receivable_overrides o
+        JOIN receivable_snapshots s
+          ON s.quarter = ? AND s.contract_id = o.contract_id
+        WHERE o.quarter = ?
+        ON DUPLICATE KEY UPDATE
+          customer_nature = COALESCE(receivable_overrides.customer_nature, VALUES(customer_nature)),
+          cust_risk = COALESCE(receivable_overrides.cust_risk, VALUES(cust_risk)),
+          payback_risk = COALESCE(receivable_overrides.payback_risk, VALUES(payback_risk)),
+          payback_plan = COALESCE(receivable_overrides.payback_plan, VALUES(payback_plan))
+    """, (quarter, quarter, prev))
+    inherited = cur.rowcount or 0
+    if inherited:
+        logger.info(f'[receivables] 从 {prev} 继承人工填报 {inherited} 条到 {quarter}')
+    return inherited
+
+
+def _fetch_contract_rows(cursor, snapshot_date):
     """只从「合同管理 / 验收管理 / 回款管理」三处取数：
 
     - 合同总额、合同编号、项目名称、往来单位（party_a）→ contracts
@@ -89,6 +132,8 @@ def _fetch_contract_rows(cursor):
     不使用 contracts.paid_amt / contracts.income 等缓存汇总字段，避免与三个
     业务模块的实际明细不一致。
     """
+    from datetime import timedelta
+    end = (snapshot_date + timedelta(days=1)).isoformat()
     cursor.execute("""
         SELECT c.id, c.cust_id, c.contract_name, c.contract_no, c.party_a, c.total_amt,
                c.owner_id, u.name AS owner_name,
@@ -103,16 +148,16 @@ def _fetch_contract_rows(cursor):
                  SUM(acceptance_amount) AS acc_amt,
                  SUM(tax_amount) AS tax_amt,
                  MIN(NULLIF(acceptance_date, '')) AS first_acc_date
-          FROM contract_acceptances GROUP BY contract_id
+          FROM contract_acceptances WHERE acceptance_date >= ? AND acceptance_date < ? GROUP BY contract_id
         ) a ON a.contract_id = c.id
         LEFT JOIN (
           SELECT contract_id, SUM(amount) AS paid_amt
-          FROM payment_records GROUP BY contract_id
+          FROM payment_records WHERE payment_date >= ? AND payment_date < ? GROUP BY contract_id
         ) p ON p.contract_id = c.id
         WHERE c.status <> '作废'
           AND (a.first_acc_date IS NOT NULL OR p.paid_amt IS NOT NULL)
         ORDER BY c.id
-    """)
+    """, ("1000-01-01", end, "1000-01-01", end))
     return [dict(r) for r in cursor.fetchall()]
 
 
@@ -172,7 +217,12 @@ def snapshot_quarter(snapshot_date_str, quarter=None, db_conn=None):
     conn = db_conn or get_db()
     cur = conn.cursor()
 
-    rows = _fetch_contract_rows(cur)
+    rows = _fetch_contract_rows(cur, snapshot_date)
+    # 同季度重算时移除已不属于该期的快照，保留独立的人工填报。
+    cur.execute("SELECT contract_id FROM receivable_snapshots WHERE quarter = ?", (quarter,))
+    stale = {r['contract_id'] for r in cur.fetchall()} - {r['id'] for r in rows}
+    for cid in stale:
+        cur.execute("DELETE FROM receivable_snapshots WHERE quarter = ? AND contract_id = ?", (quarter, cid))
     now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     written = 0
     for r in rows:
@@ -199,6 +249,8 @@ def snapshot_quarter(snapshot_date_str, quarter=None, db_conn=None):
             s['auto_risk'], now_str,
         ))
         written += 1
+    # 生成后自动继承上季度人工填报，负责人只需改动有变化的行
+    _inherit_previous_overrides(cur, quarter)
     if own_conn:
         conn.commit()
     logger.info(f'[receivables] snapshot_quarter {quarter} @ {snapshot_date_str}: {written} 条')
@@ -362,13 +414,14 @@ def preview_snapshot():
     # 当前库中该季度快照
     cur.execute("""
         SELECT contract_id, customer_name, project_name, contract_no,
+               owner_id, owner_name,
                receivable, contract_asset, ar_date
         FROM receivable_snapshots WHERE quarter = ?
     """, (quarter,))
     existing = {r['contract_id']: dict(r) for r in cur.fetchall()}
 
     # 按当前业务数据重新计算
-    rows = _fetch_contract_rows(cur)
+    rows = _fetch_contract_rows(cur, snapshot_date)
     new_map = {}
     for r in rows:
         s = _row_to_snapshot(r, snapshot_date)

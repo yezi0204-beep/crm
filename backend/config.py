@@ -6,6 +6,11 @@ SERVER_PORT = int(os.environ.get('SERVER_PORT', '5000'))
 LLM_API_KEY = os.environ.get('LLM_API_KEY', '')
 LLM_API_BASE = os.environ.get('LLM_API_BASE', 'http://10.200.100.74:8000/v1')
 LLM_MODEL = os.environ.get('LLM_MODEL', '/hdd/qwen/Qwen3.5-122B-A10B-FP8')
+# 调用参数（可通过 .env 调整，无需改代码）
+LLM_TEMPERATURE = float(os.environ.get('LLM_TEMPERATURE', '0.1') or 0.1)
+LLM_MAX_TOKENS = int(os.environ.get('LLM_MAX_TOKENS', '18000') or 18000)
+LLM_TIMEOUT = int(os.environ.get('LLM_TIMEOUT', '360') or 360)
+LLM_THINKING = str(os.environ.get('LLM_THINKING', 'false')).strip().lower() in ('1', 'true', 'yes', 'on')
 # LLM Gateway 配置（支持 openai_compatible / vllm / ollama）
 LLM_PROVIDER = os.environ.get('LLM_PROVIDER', 'vllm')
 EMBEDDING_MODEL = os.environ.get('EMBEDDING_MODEL', 'text-embedding-3-small')

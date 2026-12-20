@@ -26,7 +26,7 @@
           </el-button>
         </el-button-group>
         <el-button type="primary" @click="openAddDialog">+ 新增排班</el-button>
-        <el-button type="success" :loading="exporting" @click="exportWeeklyReport">
+        <el-button type="success" :loading="exporting" @click="openExportDialog">
           📄 导出周报
         </el-button>
         <el-button type="warning" @click="showWorkSummary = true">
@@ -682,6 +682,34 @@
 
     <!-- AI 工作总结（周/月，LLM 生成 + Word 导出） -->
     <WorkSummaryDialog v-model="showWorkSummary" />
+
+    <!-- 导出周报：可选择历史某一周 -->
+    <el-dialog v-model="exportWeekVisible" title="导出工作周报" width="440px">
+      <p style="margin: 0 0 12px; color: #909399; font-size: 13px; line-height: 1.6">
+        选择要导出的周（点选该周内任意一天），将导出该周的「本周工作 + 下周安排」。
+      </p>
+      <el-date-picker
+        v-model="exportWeekDate"
+        type="date"
+        value-format="YYYY-MM-DD"
+        placeholder="选择该周内任意一天"
+        :disabled-date="(d) => d.getTime() > Date.now()"
+        style="width: 100%"
+      />
+      <div style="margin-top: 10px; display: flex; gap: 8px">
+        <el-button size="small" @click="setExportWeek(0)">本周</el-button>
+        <el-button size="small" @click="setExportWeek(1)">上周</el-button>
+        <el-button size="small" @click="setExportWeek(2)">上上周</el-button>
+        <el-button size="small" @click="setExportWeek(3)">三周前</el-button>
+      </div>
+      <div v-if="exportWeekRange" style="margin-top: 12px; font-size: 13px; color: #409eff">
+        将导出：{{ exportWeekRange }}
+      </div>
+      <template #footer>
+        <el-button @click="exportWeekVisible = false">取消</el-button>
+        <el-button type="success" :loading="exporting" @click="confirmExport">导出</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -973,10 +1001,54 @@ const fetchEnterprises = async () => {
 // 导出应用中心工作周报（Excel：每人本周工作 + 下周安排）
 const exporting = ref(false)
 const showWorkSummary = ref(false)
-const exportWeeklyReport = async () => {
+const exportWeekVisible = ref(false)
+const exportWeekDate = ref('')
+
+const fmtDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+const isoWeekNo = (d) => {
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
+  const day = t.getUTCDay() || 7
+  t.setUTCDate(t.getUTCDate() + 4 - day)
+  const yearStart = new Date(Date.UTC(t.getUTCFullYear(), 0, 1))
+  return Math.ceil(((t - yearStart) / 86400000 + 1) / 7)
+}
+
+const exportWeekRange = computed(() => {
+  if (!exportWeekDate.value) return ''
+  const d = new Date(exportWeekDate.value + 'T00:00:00')
+  const monday = new Date(d)
+  monday.setDate(d.getDate() - ((d.getDay() + 6) % 7))
+  const sunday = new Date(monday)
+  sunday.setDate(monday.getDate() + 6)
+  return `${fmtDay(monday)} ~ ${fmtDay(sunday)}（第${isoWeekNo(monday)}周）`
+})
+
+const openExportDialog = () => {
+  exportWeekDate.value = fmtDay(new Date())
+  exportWeekVisible.value = true
+}
+
+const setExportWeek = (offset) => {
+  const d = new Date()
+  d.setDate(d.getDate() - offset * 7)
+  exportWeekDate.value = fmtDay(d)
+}
+
+const confirmExport = async () => {
+  if (!exportWeekDate.value) {
+    ElMessage.warning('请选择要导出的周')
+    return
+  }
+  const ok = await exportWeeklyReport(exportWeekDate.value)
+  if (ok) exportWeekVisible.value = false
+}
+
+const exportWeeklyReport = async (weekStart) => {
   exporting.value = true
   try {
-    const response = await fetch('/api/visits/export-weekly-report', {
+    const qs = weekStart ? `?week_start=${weekStart}` : ''
+    const response = await fetch(`/api/visits/export-weekly-report${qs}`, {
       headers: { 'Authorization': `Bearer ${token.value}` }
     })
     if (!response.ok) {
@@ -1002,8 +1074,10 @@ const exportWeeklyReport = async () => {
     document.body.removeChild(link)
     window.URL.revokeObjectURL(url)
     ElMessage.success('周报导出成功')
+    return true
   } catch (e) {
     ElMessage.error('周报导出失败：' + e.message)
+    return false
   } finally {
     exporting.value = false
   }

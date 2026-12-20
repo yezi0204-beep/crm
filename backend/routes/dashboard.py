@@ -271,7 +271,32 @@ def get_monthly_finance():
         month_str = f"{year}-{m:02d}"
         months.append(f"{m}月")
 
-        if m < current_month:
+        # 本月：已有实际记录则按实际统计，无记录时用填报预计
+        use_actual = m < current_month
+        if m == current_month:
+            start = month_str + '-01'
+            end = f"{int(year) + 1}-01-01" if m == 12 else f"{year}-{m+1:02d}-01"
+            if can_view_all:
+                cursor.execute(
+                    "SELECT (SELECT COUNT(*) FROM contract_acceptances ca "
+                    "        WHERE ca.acceptance_date >= ? AND ca.acceptance_date < ?) + "
+                    "       (SELECT COUNT(*) FROM payment_records pr "
+                    "        WHERE pr.payment_date >= ? AND pr.payment_date < ?) AS n",
+                    (start, end, start, end)
+                )
+            else:
+                cursor.execute(
+                    "SELECT (SELECT COUNT(*) FROM contract_acceptances ca "
+                    "        JOIN contracts c ON ca.contract_id = c.id "
+                    "        WHERE ca.acceptance_date >= ? AND ca.acceptance_date < ? AND c.owner_id = ?) + "
+                    "       (SELECT COUNT(*) FROM payment_records pr "
+                    "        JOIN contracts c2 ON pr.contract_id = c2.id "
+                    "        WHERE pr.payment_date >= ? AND pr.payment_date < ? AND c2.owner_id = ?) AS n",
+                    (start, end, username, start, end, username)
+                )
+            use_actual = (cursor.fetchone()['n'] or 0) > 0
+
+        if use_actual:
             # —— 过去月份：实际记录 ——
             is_actual.append(True)
 
@@ -329,9 +354,9 @@ def get_monthly_finance():
                     (year, m, username)
                 )
             row = cursor.fetchone()
-            # contract_monthly_forecast 存储单位为万元，×10000 转元并精确到分（2位小数）
-            acceptance_data.append(round((row['acc'] or 0) * 10000, 2))
-            payment_data.append(round((row['pay'] or 0) * 10000, 2))
+            # contract_monthly_forecast 已统一为「元」，直接返回并精确到分
+            acceptance_data.append(round(row['acc'] or 0, 2))
+            payment_data.append(round(row['pay'] or 0, 2))
 
     # —— 年度汇总（实际/预计分开）——
     actual_acc = sum(a for a, act in zip(acceptance_data, is_actual) if act)
@@ -354,51 +379,82 @@ def get_monthly_finance():
             'mixed': not (all_actual or all_expected),
         })
 
-    # —— 关键财务指标（全部有效合同，排除已终止）——
+    # —— 关键财务指标（当年口径：本年新签合同 + 本年实际验收/回款）——
+    year_start = f'{year}-01-01'
+    year_end = f'{year}-12-31'
+
+    # 本年新签合同（排除已终止）
     cursor.execute(
         "SELECT c.id, c.owner_id, u.name as owner_name, "
-        "COALESCE(c.total_amt,0) as total_amt, COALESCE(c.tax_amount,0) as tax_amount, "
-        "COALESCE(c.paid_amt,0) as paid_amt "
+        "COALESCE(c.total_amt,0) as total_amt, COALESCE(c.tax_amount,0) as tax_amount "
         "FROM contracts c LEFT JOIN users u ON c.owner_id = u.username "
-        "WHERE c.status != '已终止'"
+        "WHERE c.status != '已终止' AND LEFT(c.sign_date, 10) BETWEEN ? AND ?"
         + ("" if can_view_all else " AND c.owner_id = ?"),
-        owner_param
+        [year_start, year_end] + owner_param
     )
     contract_rows = cursor.fetchall()
 
-    # 每合同累计验收额
+    # 本年新签合同截至年末的累计验收/回款（用于待验收、待回款余额）
+    acc_map = {}
+    pay_map = {}
     if contract_rows:
         cids = [r['id'] for r in contract_rows]
         placeholders = ','.join('?' * len(cids))
         cursor.execute(
             f"SELECT contract_id, COALESCE(SUM(acceptance_amount),0) as acc_sum "
-            f"FROM contract_acceptances WHERE contract_id IN ({placeholders}) GROUP BY contract_id",
-            cids
+            f"FROM contract_acceptances WHERE contract_id IN ({placeholders}) "
+            f"AND (acceptance_date IS NULL OR acceptance_date <= ?) "
+            f"GROUP BY contract_id",
+            cids + [year_end]
         )
         acc_map = {r['contract_id']: r['acc_sum'] for r in cursor.fetchall()}
+        cursor.execute(
+            f"SELECT contract_id, COALESCE(SUM(amount),0) as pay_sum "
+            f"FROM payment_records WHERE contract_id IN ({placeholders}) "
+            f"AND (payment_date IS NULL OR payment_date <= ?) "
+            f"GROUP BY contract_id",
+            cids + [year_end]
+        )
+        pay_map = {r['contract_id']: r['pay_sum'] for r in cursor.fetchall()}
+        # 本年新签合同在本年度内的验收/回款发生额（用于年度验收率、回款率）
+        cursor.execute(
+            f"SELECT contract_id, COALESCE(SUM(acceptance_amount),0) as s "
+            f"FROM contract_acceptances WHERE contract_id IN ({placeholders}) "
+            f"AND acceptance_date BETWEEN ? AND ? GROUP BY contract_id",
+            cids + [year_start, year_end]
+        )
+        acc_flow_map = {r['contract_id']: r['s'] for r in cursor.fetchall()}
+        cursor.execute(
+            f"SELECT contract_id, COALESCE(SUM(amount),0) as s "
+            f"FROM payment_records WHERE contract_id IN ({placeholders}) "
+            f"AND payment_date BETWEEN ? AND ? GROUP BY contract_id",
+            cids + [year_start, year_end]
+        )
+        pay_flow_map = {r['contract_id']: r['s'] for r in cursor.fetchall()}
     else:
-        acc_map = {}
+        acc_flow_map, pay_flow_map = {}, {}
+
+    # 本年新签合同在本年度内的实际验收/回款（年度口径，不含往年累计）
+    year_acceptance = sum(float(v or 0) for v in acc_flow_map.values())
+    year_payment = sum(float(v or 0) for v in pay_flow_map.values())
 
     total_contract_amt = 0.0
-    cumulative_acceptance = 0.0
     pending_acceptance = 0.0
-    cumulative_payment = 0.0
     pending_payment = 0.0
     owner_stats = {}
 
     for r in contract_rows:
         total_amt = float(r['total_amt'] or 0)
-        paid_amt = float(r['paid_amt'] or 0)
+        tax_amt = float(r['tax_amount'] or 0)
+        paid_amt = float(pay_map.get(r['id'], 0))
         accepted = float(acc_map.get(r['id'], 0))
         # 待验收 = 合同额 - 累计验收额 - 税额（与合同列表口径一致）
-        pending_acc = max(0.0, total_amt - accepted - float(r['tax_amount'] or 0))
+        pending_acc = max(0.0, total_amt - accepted - tax_amt)
         # 待回款 = 收入金额(累计验收额) + 税额 - 已回款金额 = 含税收入 - 已回款
-        pending_pay = max(0.0, accepted + float(r['tax_amount'] or 0) - paid_amt)
+        pending_pay = max(0.0, accepted + tax_amt - paid_amt)
 
         total_contract_amt += total_amt
-        cumulative_acceptance += accepted
         pending_acceptance += pending_acc
-        cumulative_payment += paid_amt
         pending_payment += pending_pay
 
         oid = r['owner_id'] or '未分配'
@@ -416,13 +472,13 @@ def get_monthly_finance():
     owner_list = sorted(owner_stats.values(), key=lambda x: x['contract_amt'], reverse=True)
 
     metrics = {
-        'total_contract_amt': round(total_contract_amt, 2),
-        'cumulative_acceptance': round(cumulative_acceptance, 2),
-        'cumulative_payment': round(cumulative_payment, 2),
-        'pending_acceptance': round(pending_acceptance, 2),
-        'pending_payment': round(pending_payment, 2),
-        'acceptance_rate': round(cumulative_acceptance / total_contract_amt * 100, 1) if total_contract_amt else 0,
-        'payment_rate': round(cumulative_payment / total_contract_amt * 100, 1) if total_contract_amt else 0,
+        'total_contract_amt': round(total_contract_amt, 2),   # 本年新签合同额
+        'acceptance_amt': round(year_acceptance, 2),          # 本年实际验收额
+        'payment_amt': round(year_payment, 2),                # 本年实际回款额
+        'pending_acceptance': round(pending_acceptance, 2),   # 本年新签合同未验收余额
+        'pending_payment': round(pending_payment, 2),         # 本年新签合同未回款余额
+        'acceptance_rate': round(year_acceptance / total_contract_amt * 100, 1) if total_contract_amt else 0,
+        'payment_rate': round(year_payment / total_contract_amt * 100, 1) if total_contract_amt else 0,
     }
 
     # —— 月度填报明细（有金额的行，附合同名/负责人）——

@@ -3,6 +3,16 @@ import vue from '@vitejs/plugin-vue'
 
 export default defineConfig({
   plugins: [vue()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (/node_modules\/(echarts|zrender)\//.test(id)) return 'charts'
+          if (id.includes('/node_modules/element-plus/')) return 'element-plus'
+        }
+      }
+    }
+  },
   server: {
     host: '0.0.0.0',
     port: 8080,

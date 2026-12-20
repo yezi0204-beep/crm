@@ -1,17 +1,25 @@
 import json
 import re
 import requests
-from config import LLM_API_KEY, LLM_API_BASE, LLM_MODEL, USE_LLM, SYSTEM_PROMPT
+from config import (LLM_API_KEY, LLM_API_BASE, LLM_MODEL, USE_LLM, SYSTEM_PROMPT,
+                    LLM_TEMPERATURE, LLM_MAX_TOKENS, LLM_TIMEOUT, LLM_THINKING)
 
 
-def call_llm(messages, stream=False, max_tokens=18000, timeout=360, enable_thinking=False):
+def call_llm(messages, stream=False, max_tokens=None, timeout=None, enable_thinking=None):
     """调用 LLM API。
 
     Args:
-        enable_thinking: 是否开启思考模式。默认 False（关闭），大幅减少响应时间。
-        max_tokens: 最大输出 token 数。关闭思考时 4000 足够。
-        timeout: HTTP 超时秒数。关闭思考时 60-120 秒即可。
+        enable_thinking: 是否开启思考模式；默认取 .env 的 LLM_THINKING（未配置则关闭）。
+        max_tokens: 最大输出 token 数；默认取 .env 的 LLM_MAX_TOKENS。
+        timeout: HTTP 超时秒数；默认取 .env 的 LLM_TIMEOUT。
     """
+    if max_tokens is None:
+        max_tokens = LLM_MAX_TOKENS
+    if timeout is None:
+        timeout = LLM_TIMEOUT
+    if enable_thinking is None:
+        enable_thinking = LLM_THINKING
+
     if not USE_LLM or not LLM_API_KEY:
         print(f"[LLM Debug] LLM not enabled. USE_LLM={USE_LLM}, API_KEY set={bool(LLM_API_KEY)}")
         return None
@@ -24,7 +32,7 @@ def call_llm(messages, stream=False, max_tokens=18000, timeout=360, enable_think
     payload = {
         'model': LLM_MODEL,
         'messages': messages,
-        'temperature': 0.1,
+        'temperature': LLM_TEMPERATURE,
         'stream': stream,
         'max_tokens': max_tokens,
     }
@@ -299,6 +307,77 @@ def generate_answer_stream(question, data_context, username, history=None):
 """})
 
     return call_llm(messages, stream=True)
+
+
+SUMMARY_SYSTEM_PROMPT = """
+你是企业 CRM 的数据分析助手。用户会提出总结、分析、汇报类问题，系统会把相关业务数据的统计结果提供给你。
+
+请严格基于提供的数据作答：
+1. 只能使用给定数据中的数字与事实，绝对不要编造；数据为空或缺失时明确说明"暂无数据"。
+2. 用中文输出 Markdown，结构清晰，通常包含：核心结论、关键指标、重点工作/项目、问题与风险、下一步建议（按需取舍）。
+3. 所有金额一律以"万元"为单位，数字后必须紧跟"万元"二字（例如：1,398.29万元），保留两位小数，不得省略单位；比率保留一位小数。
+4. 语言专业、简洁，避免空洞套话；总长度控制在 600 字以内，除非用户要求详细展开。
+5. 不要输出与问题无关的函数名或系统内部信息。
+"""
+
+
+def generate_summary(question, data_context, username, history=None):
+    if not USE_LLM:
+        return None
+    messages = [{'role': 'system', 'content': SUMMARY_SYSTEM_PROMPT}]
+    messages.extend(_build_history_messages(history))
+    messages.append({'role': 'user', 'content': f"""
+用户问题：{question}
+
+系统统计到的业务数据：
+{data_context}
+
+操作人：{username}
+
+请基于以上数据完成用户的总结/分析需求。
+注意：回答中出现的每一个金额数字后面都必须写上"万元"（例如 1,398.29万元），金额以外的数字不加该单位。
+"""})
+    return call_llm(messages, max_tokens=3000, timeout=180, enable_thinking=False)
+
+
+def generate_summary_stream(question, data_context, username, history=None):
+    if not USE_LLM:
+        return None
+    messages = [{'role': 'system', 'content': SUMMARY_SYSTEM_PROMPT}]
+    messages.extend(_build_history_messages(history))
+    messages.append({'role': 'user', 'content': f"""
+用户问题：{question}
+
+系统统计到的业务数据：
+{data_context}
+
+操作人：{username}
+
+请基于以上数据完成用户的总结/分析需求。
+注意：回答中出现的每一个金额数字后面都必须写上"万元"（例如 1,398.29万元），金额以外的数字不加该单位。
+"""})
+    return call_llm(messages, stream=True, max_tokens=3000, timeout=180, enable_thinking=False)
+
+
+GENERAL_CHAT_PROMPT = """
+你是"天地信息网络研究院 CRM"的智能助手，既可以查询业务数据，也可以像通用助手一样回答日常问题。
+
+要求：
+1. 涉及 CRM 业务数据（客户、商机、合同、回款、工时等）时，只能使用系统提供的数据，不要编造。
+2. 通用知识、写作、翻译、计算、闲聊等问题，直接、友好地回答，保持专业简洁。
+3. 无法获取实时信息（如天气、股价、新闻、赛事）时，明确说明无法获取实时数据，建议查询权威渠道，绝不编造具体数字。
+4. 使用中文，Markdown 排版；不要提及函数、数据库、SQL 等内部实现。
+"""
+
+
+def generate_general_answer(question, username, history=None):
+    """非 CRM 数据类问题的通用回答（闲聊/知识/写作等）。"""
+    if not USE_LLM:
+        return None
+    messages = [{'role': 'system', 'content': GENERAL_CHAT_PROMPT}]
+    messages.extend(_build_history_messages(history))
+    messages.append({'role': 'user', 'content': question})
+    return call_llm(messages, max_tokens=2000, timeout=90, enable_thinking=False)
 
 
 # ==================== AI 智能体扩展：写操作意图识别 + 复盘生成 ====================

@@ -427,8 +427,9 @@
             :action="uploadUrl"
             :headers="uploadHeaders"
             :data="{ contract_id: contractForm.id || 0, file_type: 'contract' }"
-            :on-success="handleUploadSuccess"
+            :on-success="(res, file) => handleUploadSuccess(res, 'contract')"
             :on-error="handleUploadError"
+            :on-remove="() => handleRemoveFile('contract')"
             :file-list="contractFileList"
             accept=".pdf,.docx,.txt,.md"
           >
@@ -441,8 +442,9 @@
             :action="uploadUrl"
             :headers="uploadHeaders"
             :data="{ contract_id: contractForm.id || 0, file_type: 'tech' }"
-            :on-success="handleUploadSuccess"
+            :on-success="(res, file) => handleUploadSuccess(res, 'tech')"
             :on-error="handleUploadError"
+            :on-remove="() => handleRemoveFile('tech')"
             :file-list="techFileList"
             accept=".pdf,.docx,.txt,.md"
           >
@@ -1661,8 +1663,49 @@ const previewFiles = async (row) => {
   }
 }
 
-const handleUploadSuccess = () => {
+const handleUploadSuccess = (res, type) => {
+  if (!res || res.code !== 200) {
+    ElMessage.error((res && res.message) || '文件上传失败')
+    return
+  }
+  const path = (res.data && res.data.file_path) || ''
+  const name = path.split('/').pop()
+  if (type === 'contract') {
+    contractForm.contract_file_path = path
+    contractFileList.value = path ? [{ name, url: '/' + path }] : []
+  } else {
+    contractForm.tech_agreement_file_path = path
+    techFileList.value = path ? [{ name, url: '/' + path }] : []
+  }
   ElMessage.success('文件上传成功')
+}
+
+const handleRemoveFile = async (type) => {
+  const cid = contractForm.id
+  const clearLocal = () => {
+    if (type === 'contract') {
+      contractForm.contract_file_path = ''
+      contractFileList.value = []
+    } else {
+      contractForm.tech_agreement_file_path = ''
+      techFileList.value = []
+    }
+  }
+  if (!cid) {
+    clearLocal()
+    return
+  }
+  try {
+    const res = await api.delete(`/contracts/${cid}/file`, { params: { file_type: type } })
+    if (res.code === 200) {
+      clearLocal()
+      ElMessage.success('附件已删除')
+    } else {
+      ElMessage.error(res.message || '删除失败')
+    }
+  } catch (e) {
+    ElMessage.error('删除失败：' + (e.response?.data?.message || e.message))
+  }
 }
 
 const handleUploadError = () => {

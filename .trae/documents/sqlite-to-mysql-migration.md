@@ -86,7 +86,7 @@ CRM 后端当前使用本地 SQLite（crm_app.db，77 表/12MB），全项目裸
 5. 前端逐页点开，重点核对仪表盘/报表数字
 
 ### 9. 收尾
-- grep 确认无 `sqlite3` 残留（vendor/、scripts/ 除外）；删 DB_PATH；更新 docker-commands.md（预留 Docker MySQL 环境变量说明）
+- grep 确认无 `sqlite3` 残留（vendor/、scripts/ 除外）；删 DB_PATH
 
 ## 回滚保障
 - 数据：SQLite 源库全程只读 + 迁移前强制备份，无数据污染

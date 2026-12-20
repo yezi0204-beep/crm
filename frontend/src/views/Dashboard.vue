@@ -176,34 +176,35 @@
       </template>
 
       <!-- 关键财务指标 -->
+      <div class="metrics-note">关键财务指标 · 当年口径（仅统计本年新签合同及其在本年度的验收/回款，不含往年累计）</div>
       <div class="finance-metrics">
         <div class="fm-item">
           <div class="fm-value">{{ formatWan(financeData.metrics?.total_contract_amt) }}</div>
-          <div class="fm-label">合同总额(元)</div>
+          <div class="fm-label">本年合同额(元)</div>
         </div>
         <div class="fm-item">
-          <div class="fm-value blue">{{ formatWan(financeData.metrics?.cumulative_acceptance) }}</div>
-          <div class="fm-label">累计验收(元)</div>
+          <div class="fm-value blue">{{ formatWan(financeData.metrics?.acceptance_amt) }}</div>
+          <div class="fm-label">本年验收额(元)</div>
         </div>
         <div class="fm-item">
           <div class="fm-value orange">{{ formatWan(financeData.metrics?.pending_acceptance) }}</div>
-          <div class="fm-label">待验收(元)</div>
+          <div class="fm-label">本年待验收(元)</div>
         </div>
         <div class="fm-item">
           <div class="fm-value blue">{{ financeData.metrics?.acceptance_rate ?? 0 }}%</div>
-          <div class="fm-label">验收率</div>
+          <div class="fm-label">本年验收率</div>
         </div>
         <div class="fm-item">
-          <div class="fm-value green">{{ formatWan(financeData.metrics?.cumulative_payment) }}</div>
-          <div class="fm-label">累计回款(元)</div>
+          <div class="fm-value green">{{ formatWan(financeData.metrics?.payment_amt) }}</div>
+          <div class="fm-label">本年回款额(元)</div>
         </div>
         <div class="fm-item">
           <div class="fm-value orange">{{ formatWan(financeData.metrics?.pending_payment) }}</div>
-          <div class="fm-label">待回款(元)</div>
+          <div class="fm-label">本年待回款(元)</div>
         </div>
         <div class="fm-item">
           <div class="fm-value green">{{ financeData.metrics?.payment_rate ?? 0 }}%</div>
-          <div class="fm-label">回款率</div>
+          <div class="fm-label">本年回款率</div>
         </div>
       </div>
 
@@ -242,7 +243,7 @@
       <!-- 负责人统计 + 月度填报明细 -->
       <el-row :gutter="16" style="margin-top: 16px;">
         <el-col :span="9">
-          <div class="finance-sub-title">按负责人统计（全量合同）</div>
+          <div class="finance-sub-title">按负责人统计（本年新签合同）</div>
           <el-table :data="financeData.owners || []" border stripe size="small" max-height="320">
             <el-table-column prop="owner_name" label="负责人" min-width="80" />
             <el-table-column label="合同额(元)" align="right" width="90">
@@ -1132,6 +1133,12 @@ onUnmounted(() => {
 
 .chart {
   height: 300px;
+}
+
+.metrics-note {
+  color: #909399;
+  font-size: 12px;
+  margin-bottom: 8px;
 }
 
 .finance-metrics {

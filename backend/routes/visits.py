@@ -5,6 +5,11 @@ from datetime import datetime
 from . import visits_bp
 
 
+def _can_view_all(username):
+    """可查看全部拜访数据：全院数据权限，或经菜单授权获得「所有人数据」。"""
+    return user_can(username, 'data.view_all') or user_can(username, 'visit.view_all')
+
+
 @visits_bp.route('/api/visits', methods=['GET'])
 @token_required
 def get_visits():
@@ -26,7 +31,7 @@ def get_visits():
     conditions = []
     params = []
 
-    if not user_can(username, 'data.view_all'):
+    if not _can_view_all(username):
         conditions.append("v.visitor_id = ?")
         params.append(username)
 
@@ -179,7 +184,7 @@ def update_visit(visit_id):
     if not visit:
         return jsonify({'code': 404, 'message': '拜访记录不存在', 'data': None})
 
-    if not user_can(username, 'data.view_all') and visit['visitor_id'] != username:
+    if not _can_view_all(username) and visit['visitor_id'] != username:
         return jsonify({'code': 403, 'message': '权限不足，只能编辑自己的拜访记录', 'data': None})
 
     try:
@@ -249,7 +254,7 @@ def delete_visit(visit_id):
     if not visit:
         return jsonify({'code': 404, 'message': '拜访记录不存在', 'data': None})
 
-    if not user_can(username, 'data.view_all') and visit['visitor_id'] != username:
+    if not _can_view_all(username) and visit['visitor_id'] != username:
         return jsonify({'code': 403, 'message': '权限不足', 'data': None})
 
     try:
@@ -496,7 +501,7 @@ def update_complete_visit(visit_id):
     if not visit:
         return jsonify({'code': 404, 'message': '拜访记录不存在', 'data': None})
 
-    if not user_can(username, 'data.view_all') and visit['visitor_id'] != username:
+    if not _can_view_all(username) and visit['visitor_id'] != username:
         return jsonify({'code': 403, 'message': '权限不足', 'data': None})
 
     if visit['status'] != 'completed':
@@ -551,7 +556,7 @@ def cancel_visit(visit_id):
     if not visit:
         return jsonify({'code': 404, 'message': '拜访记录不存在', 'data': None})
 
-    if not user_can(username, 'data.view_all') and visit['visitor_id'] != username:
+    if not _can_view_all(username) and visit['visitor_id'] != username:
         return jsonify({'code': 403, 'message': '权限不足', 'data': None})
 
     try:
@@ -583,7 +588,7 @@ def get_visit_stats():
     db = get_db()
     cursor = db.cursor()
 
-    if user_can(username, 'data.view_all'):
+    if _can_view_all(username):
         base_where = "1=1"
         params = []
     else:
@@ -660,9 +665,19 @@ def export_weekly_report():
     """)
     users = [dict(r) for r in cursor.fetchall()]
 
-    # 本周/下周日期范围（周一到周日）
+    # 本周/下周日期范围（周一到周日）；支持 week_start 导出历史某一周
+    week_start = (request.args.get('week_start') or '').strip()
     today = datetime.now().date()
-    this_monday = today - timedelta(days=today.weekday())
+    if week_start:
+        try:
+            base_day = datetime.strptime(week_start, '%Y-%m-%d').date()
+        except ValueError:
+            return jsonify({'code': 400, 'message': 'week_start 格式应为 YYYY-MM-DD', 'data': None})
+        if base_day > today:
+            return jsonify({'code': 400, 'message': '不能导出未来周的周报', 'data': None})
+    else:
+        base_day = today
+    this_monday = base_day - timedelta(days=base_day.weekday())
     this_sunday = this_monday + timedelta(days=6)
     next_monday = this_monday + timedelta(days=7)
     next_sunday = next_monday + timedelta(days=6)
@@ -879,7 +894,7 @@ def analyze_visit_plan():
     data = request.get_json(silent=True) or {}
 
     visitor_id = (data.get('visitor_id') or '').strip() or username
-    if visitor_id != username and not user_can(username, 'data.view_all'):
+    if visitor_id != username and not _can_view_all(username):
         return jsonify({'code': 403, 'message': '权限不足，只能分析自己的计划', 'data': None})
     try:
         days = max(1, min(int(data.get('days', 7) or 7), 31))
