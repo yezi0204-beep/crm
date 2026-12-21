@@ -12,6 +12,7 @@
 人工填报写 receivable_overrides（按 quarter+contract_id 隔离，跨季度不污染）。
 """
 import json
+from services.balances import balances
 import logging
 from datetime import datetime, date
 from io import BytesIO
@@ -163,14 +164,9 @@ def _fetch_contract_rows(cursor, snapshot_date):
 
 def _row_to_snapshot(r, snapshot_date):
     """从装配行计算快照字段。"""
-    total_amt = float(r.get('total_amt') or 0)
-    paid_amt = float(r.get('paid_amt') or 0)      # 来自回款管理
-    acc_amt = float(r.get('acc_amt') or 0)        # 来自验收管理
-    tax_amt = float(r.get('tax_amt') or 0)        # 来自验收管理
-    income = acc_amt + tax_amt  # 含税收入
-
-    receivable = round(income - paid_amt, 2)
-    contract_asset = round(total_amt - income, 2)
+    values = balances(r.get('total_amt'), r.get('acc_amt'), r.get('tax_amt'), r.get('paid_amt'))
+    receivable = values['receivable']
+    contract_asset = values['contract_asset']
 
     ar_date = r.get('first_acc_date')  # 'YYYY-MM-DD'
     first_d = _parse_date(ar_date)

@@ -1,3 +1,4 @@
+from services.balances import enrich_contracts
 import os
 import json
 import uuid
@@ -62,17 +63,12 @@ def get_contracts():
         where_parts.append("COALESCE(c.is_legacy, 0) = 0")
     where_sql = ("WHERE " + " AND ".join(where_parts) + " ") if where_parts else ""
 
-    if sort_field == 'pending_amt':
-        extra_col = (", (COALESCE((SELECT SUM(acceptance_amount) FROM contract_acceptances WHERE contract_id=c.id), 0) "
-                     "+ COALESCE(c.tax_amount, 0) - COALESCE(c.paid_amt, 0)) as pending_amt ")
-        order_sql = "ORDER BY pending_amt " + sort_direction
-    else:
-        extra_col = " "
-        order_sql = "ORDER BY c." + order_by_clause
+    # 动态金额按明细汇总后排序，避免按旧缓存排序。
+    dynamic_sort = sort_field in ('pending_amt', 'paid_amt')
+    order_sql = 'ORDER BY c.id' if dynamic_sort else 'ORDER BY c.' + order_by_clause
 
     cursor.execute(
-        "SELECT c.*, u.name as owner_name, u.department as owner_department, cu.company as customer_name, b.title as business_title"
-        + extra_col +
+        "SELECT c.*, u.name as owner_name, u.department as owner_department, cu.company as customer_name, b.title as business_title "
         "FROM contracts c "
         "LEFT JOIN users u ON c.owner_id = u.username "
         "LEFT JOIN customers cu ON c.cust_id = cu.id "
@@ -87,36 +83,9 @@ def get_contracts():
         item = dict(row)
         contracts.append(item)
 
-    # —— 关键修复：income/待验收额/验收日期 与验收管理数据源对齐 ——
-    # 不再信任 contracts.income 列（历史脏数据漏回填为 0），改为实时从
-    # contract_acceptances 表汇总（与验收管理 / 考核完全同源）
-    if contracts:
-        ids = [c['id'] for c in contracts]
-        placeholders = ','.join('?' * len(ids))
-        cursor.execute(
-            "SELECT contract_id, COALESCE(SUM(acceptance_amount), 0) as acc_sum, "
-            "MAX(acceptance_date) as acc_date "
-            f"FROM contract_acceptances WHERE contract_id IN ({placeholders}) "
-            "GROUP BY contract_id",
-            ids
-        )
-        acc_map = {r['contract_id']: (float(r['acc_sum']), r['acc_date']) for r in cursor.fetchall()}
-        for c in contracts:
-            cid = c['id']
-            tax_amt = float(c.get('tax_amount') or 0)
-            if cid in acc_map:
-                acc_sum, acc_date = acc_map[cid]
-                # 含税收入 = 累计验收额 + 税额
-                income_with_tax = acc_sum + tax_amt
-                c['income'] = income_with_tax
-                c['pending_acceptance_amount'] = float(c.get('total_amt') or 0) - income_with_tax
-                if acc_date:
-                    c['acceptance_date'] = acc_date
-            else:
-                acc_sum = 0
-                c['income'] = 0
-            # 待回款 = 收入金额(累计验收额) + 税额 - 已回款金额 = 含税收入 - 已回款
-            c['pending_amt'] = max(0, acc_sum + tax_amt - float(c.get('paid_amt') or 0))
+    enrich_contracts(cursor, contracts)
+    if dynamic_sort:
+        contracts.sort(key=lambda c: c[sort_field], reverse=sort_direction == 'DESC')
 
     # 补充团队成员（项目分配表）
     if contracts:
@@ -172,7 +141,9 @@ def get_contract(contract_id):
     row = cursor.fetchone()
 
     if row:
-        return jsonify({'code': 200, 'message': 'success', 'data': dict(row)})
+        item = dict(row)
+        enrich_contracts(cursor, [item])
+        return jsonify({'code': 200, 'message': 'success', 'data': item})
     return jsonify({'code': 404, 'message': '合同不存在', 'data': None})
 
 

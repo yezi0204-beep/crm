@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from flask import Flask, request
 from extensions import auto_complete_if_paid_off
+from services.balances import balances, enrich_contracts, load_balances
 from routes import contracts, business, system
 
 
@@ -18,8 +19,9 @@ class WorkflowTests(unittest.TestCase):
             CREATE TABLE contracts(id, contract_name, total_amt, paid_amt, status, is_framework,
                 tax_amount, owner_id, expected_income_date, acceptance_date, b_id);
             INSERT INTO contracts VALUES(1,'demo',100,30,'执行中',0,0,'a','2020-01-01',NULL,1);
-            CREATE TABLE contract_acceptances(contract_id, acceptance_amount, tax_amount);
-            INSERT INTO contract_acceptances VALUES(1,30,0);
+            CREATE TABLE contract_acceptances(contract_id, acceptance_amount, tax_amount, acceptance_date);
+            CREATE TABLE payment_records(contract_id, amount, payment_date);
+            INSERT INTO contract_acceptances VALUES(1,30,0,'2026-01-01');
             CREATE TABLE users(username,name);
             CREATE TABLE customers(id,company,name);
             CREATE TABLE business(id,title,owner_id,status,reject_reason,created_at,source,
@@ -40,6 +42,34 @@ class WorkflowTests(unittest.TestCase):
             request.current_user={'username':'a','role':'sales'}
             return fn.__wrapped__(*args).get_json()
 
+    def test_reconciliation(self):
+        rows = [dict(self.db.execute('SELECT * FROM contracts').fetchone())]
+        enrich_contracts(self.db.cursor(), rows)
+        self.assertTrue(rows[0]['payment_fallback'])
+        self.db.execute('UPDATE contract_acceptances SET tax_amount=3')
+        self.db.execute("INSERT INTO payment_records VALUES(1,10,'2026-01-02')")
+        self.db.execute("INSERT INTO payment_records VALUES(1,5,'2026-01-03')")
+        enrich_contracts(self.db.cursor(), rows)
+        row = rows[0]
+        self.assertEqual((row['income'], row['paid_amt'], row['pending_amt']), (33, 15, 18))
+        self.assertTrue(row['tax_mismatch'] and row['payment_mismatch'])
+        self.assertEqual(self.call(system.get_alerts)['data']['alerts'][0]['amount'], 18)
+        self.assertEqual(self.db.execute('SELECT paid_amt FROM contracts').fetchone()[0], 30)
+
+    def test_year_cutoff(self):
+        rows = self.db.execute('SELECT * FROM contracts').fetchall()
+        self.db.execute("INSERT INTO contract_acceptances VALUES(1,20,2,'2026-12-31 23:59:59')")
+        self.db.execute("INSERT INTO contract_acceptances VALUES(1,10,1,'2027-01-01')")
+        self.db.execute("INSERT INTO payment_records VALUES(1,40,NULL)")
+        old = load_balances(self.db.cursor(), rows, before='2027-01-01')[1]
+        self.assertEqual((old['income'], old['paid_amt'], old['pending_amt']), (52, 0, 52))
+
+    def test_advance(self):
+        result = balances(100, '10.01', '0.02', 20)
+        self.assertEqual(result['receivable'], -9.97)
+        self.assertEqual(result['pending_amt'], 0)
+        self.assertEqual(result['pending_acceptance_amount'], 89.97)
+
     def test_partial_and_full(self):
         def status():
             auto_complete_if_paid_off(self.db.cursor(),1,strict=True)
@@ -47,7 +77,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(status(),'执行中')
         self.db.execute('UPDATE contracts SET paid_amt=100')
         self.assertEqual(status(),'执行中')
-        self.db.execute('INSERT INTO contract_acceptances VALUES(1,70,0)')
+        self.db.execute("INSERT INTO contract_acceptances VALUES(1,70,0,'2026-02-01')")
         self.assertEqual(status(),'已完成')
 
     def test_same_day(self):

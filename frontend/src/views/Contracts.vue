@@ -19,6 +19,7 @@
       </div>
       
       <div class="header-right">
+        <el-checkbox v-model="checkOnly" style="margin-right:12px">仅看待核对</el-checkbox>
         <el-select v-model="legacyFilter" style="width: 120px; margin-right: 10px;" size="default">
           <el-option label="全部合同" value="all" />
           <el-option label="正常合同" value="normal" />
@@ -71,6 +72,13 @@
               <div>{{ row.total_amt > 0 && Number(row.income) >= Number(row.total_amt) ? '已足额验收' : row.income > 0 ? '部分验收' : '待验收' }} ·
                 {{ row.total_amt > 0 && Number(row.paid_amt) >= Number(row.total_amt) ? '已全额收款' : row.pending_amt > 0 ? '待回款' : row.income > 0 ? '当期结清' : '暂无应收' }}</div>
               <el-tag v-if="row.status === '已完成' && !Number(row.is_framework) && (Number(row.income || 0) < row.total_amt || Number(row.paid_amt || 0) < row.total_amt)" type="danger">请复核结项</el-tag>
+              <el-tooltip v-if="row.payment_mismatch" :content="'原汇总 ' + formatAmount(row.cached_paid_amt) + ' 元，明细 ' + formatAmount(row.paid_amt) + ' 元'">
+                <el-tag type="danger">回款不一致</el-tag>
+              </el-tooltip>
+              <el-tag v-if="row.payment_fallback" type="warning">仅有回款汇总</el-tag>
+              <el-tooltip v-if="row.tax_mismatch" :content="'合同税额 ' + formatAmount(row.tax_amount) + ' 元，验收税额 ' + formatAmount(row.detail_tax) + ' 元'">
+                <el-tag type="warning">核对税额</el-tag>
+              </el-tooltip>
               <el-tag v-if="!row.b_id && row.status === '执行中'" type="warning">未关联商机</el-tag>
             </template>
           </el-table-column>
@@ -858,8 +866,14 @@ const visibleColumnConfigs = computed(() => {
   return allColumns.filter(col => visibleColumns.value.includes(col.prop))
 })
 
+const checkOnly = ref(false)
 const filteredContracts = computed(() => {
   let list = contracts.value
+  if (checkOnly.value) {
+    list = list.filter(r => r.payment_mismatch || r.payment_fallback || r.tax_mismatch ||
+      (r.status === '已完成' && !Number(r.is_framework) &&
+       (Number(r.income || 0) < r.total_amt || Number(r.paid_amt || 0) < r.total_amt)))
+  }
   // 历史合同筛选
   if (legacyFilter.value === 'legacy') {
     list = list.filter(r => Number(r.is_legacy) === 1)

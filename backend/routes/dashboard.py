@@ -1,3 +1,4 @@
+from services.balances import load_balances
 from datetime import datetime, timedelta
 from flask import request, jsonify
 
@@ -381,54 +382,37 @@ def get_monthly_finance():
 
     # —— 关键财务指标（当年口径：本年新签合同 + 本年实际验收/回款）——
     year_start = f'{year}-01-01'
-    year_end = f'{year}-12-31'
+    year_stop = f'{year + 1}-01-01'
 
     # 本年新签合同（排除已终止）
     cursor.execute(
         "SELECT c.id, c.owner_id, u.name as owner_name, "
-        "COALESCE(c.total_amt,0) as total_amt, COALESCE(c.tax_amount,0) as tax_amount "
+        "COALESCE(c.total_amt,0) as total_amt "
         "FROM contracts c LEFT JOIN users u ON c.owner_id = u.username "
-        "WHERE c.status != '已终止' AND LEFT(c.sign_date, 10) BETWEEN ? AND ?"
+        "WHERE c.status != '已终止' AND c.sign_date >= ? AND c.sign_date < ?"
         + ("" if can_view_all else " AND c.owner_id = ?"),
-        [year_start, year_end] + owner_param
+        [year_start, year_stop] + owner_param
     )
     contract_rows = cursor.fetchall()
 
     # 本年新签合同截至年末的累计验收/回款（用于待验收、待回款余额）
-    acc_map = {}
-    pay_map = {}
+    amounts = load_balances(cursor, contract_rows, before=year_stop)
     if contract_rows:
         cids = [r['id'] for r in contract_rows]
         placeholders = ','.join('?' * len(cids))
-        cursor.execute(
-            f"SELECT contract_id, COALESCE(SUM(acceptance_amount),0) as acc_sum "
-            f"FROM contract_acceptances WHERE contract_id IN ({placeholders}) "
-            f"AND (acceptance_date IS NULL OR acceptance_date <= ?) "
-            f"GROUP BY contract_id",
-            cids + [year_end]
-        )
-        acc_map = {r['contract_id']: r['acc_sum'] for r in cursor.fetchall()}
-        cursor.execute(
-            f"SELECT contract_id, COALESCE(SUM(amount),0) as pay_sum "
-            f"FROM payment_records WHERE contract_id IN ({placeholders}) "
-            f"AND (payment_date IS NULL OR payment_date <= ?) "
-            f"GROUP BY contract_id",
-            cids + [year_end]
-        )
-        pay_map = {r['contract_id']: r['pay_sum'] for r in cursor.fetchall()}
         # 本年新签合同在本年度内的验收/回款发生额（用于年度验收率、回款率）
         cursor.execute(
             f"SELECT contract_id, COALESCE(SUM(acceptance_amount),0) as s "
             f"FROM contract_acceptances WHERE contract_id IN ({placeholders}) "
-            f"AND acceptance_date BETWEEN ? AND ? GROUP BY contract_id",
-            cids + [year_start, year_end]
+            f"AND acceptance_date >= ? AND acceptance_date < ? GROUP BY contract_id",
+            cids + [year_start, year_stop]
         )
         acc_flow_map = {r['contract_id']: r['s'] for r in cursor.fetchall()}
         cursor.execute(
             f"SELECT contract_id, COALESCE(SUM(amount),0) as s "
             f"FROM payment_records WHERE contract_id IN ({placeholders}) "
-            f"AND payment_date BETWEEN ? AND ? GROUP BY contract_id",
-            cids + [year_start, year_end]
+            f"AND payment_date >= ? AND payment_date < ? GROUP BY contract_id",
+            cids + [year_start, year_stop]
         )
         pay_flow_map = {r['contract_id']: r['s'] for r in cursor.fetchall()}
     else:
@@ -445,13 +429,11 @@ def get_monthly_finance():
 
     for r in contract_rows:
         total_amt = float(r['total_amt'] or 0)
-        tax_amt = float(r['tax_amount'] or 0)
-        paid_amt = float(pay_map.get(r['id'], 0))
-        accepted = float(acc_map.get(r['id'], 0))
-        # 待验收 = 合同额 - 累计验收额 - 税额（与合同列表口径一致）
-        pending_acc = max(0.0, total_amt - accepted - tax_amt)
-        # 待回款 = 收入金额(累计验收额) + 税额 - 已回款金额 = 含税收入 - 已回款
-        pending_pay = max(0.0, accepted + tax_amt - paid_amt)
+        values = amounts[r['id']]
+        paid_amt = values['paid_amt']
+        accepted = values['net']
+        pending_acc = values['pending_acceptance_amount']
+        pending_pay = values['pending_amt']
 
         total_contract_amt += total_amt
         pending_acceptance += pending_acc
@@ -562,19 +544,12 @@ def _collect_insight_metrics(db, cursor, username, can_view_all):
         owner_params)
     m['total_payments'] = round(float(cursor.fetchone()['amt'] or 0), 2)
 
-    # 待回款 = 累计验收 + 税额 - 已回款（执行中合同）
-    cursor.execute(
-        "SELECT COALESCE(SUM(COALESCE(c.income,0) - COALESCE(c.paid_amt,0)),0) pending "
-        "FROM contracts c WHERE c.status = '执行中' " + owner_filter,
-        owner_params)
-    m['pending_payment'] = round(float(cursor.fetchone()['pending'] or 0), 2)
-
-    # 待验收合同额
-    cursor.execute(
-        "SELECT COALESCE(SUM(c.total_amt - COALESCE(c.income,0)),0) pending "
-        "FROM contracts c WHERE c.status = '执行中' " + owner_filter,
-        owner_params)
-    m['pending_acceptance'] = round(float(cursor.fetchone()['pending'] or 0), 2)
+    # 逐份合同计算待收，预收不能抵减其他项目的欠款。
+    cursor.execute("SELECT c.id, c.total_amt, c.paid_amt FROM contracts c "
+                   "WHERE c.status = '执行中' " + owner_filter, owner_params)
+    rows = load_balances(cursor, cursor.fetchall()).values()
+    m['pending_payment'] = round(sum(v['pending_amt'] for v in rows), 2)
+    m['pending_acceptance'] = round(sum(v['pending_acceptance_amount'] for v in rows), 2)
 
     # 本月新增
     cursor.execute("SELECT COUNT(*) n FROM customers WHERE created_at >= ?", (month_start,))

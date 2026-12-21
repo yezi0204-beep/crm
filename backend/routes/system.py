@@ -1,3 +1,4 @@
+from services.balances import load_balances
 from flask import request, jsonify
 from datetime import datetime, timedelta
 
@@ -415,16 +416,17 @@ def _open_alerts(cursor, username):
                        'detail': text, 'due_date': due, 'amount': amount, 'owner': row['owner_name']})
 
     cursor.execute("""SELECT c.id, c.contract_name, c.expected_income_date, c.acceptance_date,
-        c.total_amt, c.paid_amt, u.name AS owner_name,
-        (SELECT SUM(a.acceptance_amount + COALESCE(a.tax_amount,0))
-         FROM contract_acceptances a WHERE a.contract_id=c.id) AS accepted
+        c.total_amt, c.paid_amt, u.name AS owner_name
         FROM contracts c LEFT JOIN users u ON u.username=c.owner_id
         WHERE c.status='执行中'""" + ('' if all_data else ' AND c.owner_id=?'), args)
-    for row in cursor.fetchall():
+    contracts = cursor.fetchall()
+    amounts = load_balances(cursor, contracts)
+    for row in contracts:
         name = row['contract_name']
         due = str(row['expected_income_date'] or '')[:10]
-        accepted = float(row['accepted'] or 0)
-        balance = round(accepted - float(row['paid_amt'] or 0), 2)
+        values = amounts[row['id']]
+        accepted = values['income']
+        balance = values['pending_amt']
         if due and due <= end and balance > 0:
             add('payment', row, '回款预警', f'合同「{name}」待回款', due, balance)
         due = str(row['acceptance_date'] or '')[:10]
