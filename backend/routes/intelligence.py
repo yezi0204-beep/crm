@@ -4,11 +4,12 @@ Phase1: 列表 + 详情
 Phase2: 手动采集触发 + 详情抓取 + 附件解析
 """
 from flask import Blueprint, request, jsonify
-from extensions import get_db, token_required, admin_required, app_center_or_admin_required, record_operation_log
+from extensions import require_permission, get_db, token_required, admin_required, app_center_or_admin_required, record_operation_log
 import hashlib
 import json
 import re
 import logging
+from collectors.public_tenders import EARLY, notice_stage, stage_filter
 
 logger = logging.getLogger(__name__)
 intelligence_bp = Blueprint('intelligence', __name__)
@@ -16,6 +17,67 @@ intelligence_bp = Blueprint('intelligence', __name__)
 
 def register_routes(app):
     app.register_blueprint(intelligence_bp, url_prefix='/api/intelligence')
+
+
+@intelligence_bp.route('/public-topics')
+@require_permission(['intel.view', 'intel.leads'])
+def public_topics():
+    from collectors.public_tenders import TOPICS, search_links, PublicTenders
+    rows = get_db().execute(
+        "SELECT id, keywords, enabled, last_scraped_at FROM lead_sources "
+        "WHERE parser_type=? ORDER BY id", (PublicTenders.name,)
+    ).fetchall()
+    sources = {row['keywords']: dict(row) for row in rows}
+    return jsonify(code=200, data=[
+        dict(name=name, terms=terms, links=search_links(name), source=sources.get(name))
+        for name, terms in TOPICS.items()
+    ])
+
+
+@intelligence_bp.route('/public-search', methods=['POST'])
+@require_permission(['intel.view', 'intel.leads'])
+def public_search():
+    from collectors.public_tenders import TOPICS, PublicTenders, SITES
+    from urllib.parse import urlsplit
+    topic = request.args.get('topic', '')
+    if topic not in TOPICS:
+        return jsonify(code=400, message='未知专题')
+    collector = PublicTenders({'keywords': topic})
+    stage = request.args.get('stage', '')
+    if stage and stage not in EARLY:
+        return jsonify(code=400, message='未知采购阶段')
+    items = collector.collect(stage)
+    return jsonify(code=200, data=dict(warnings=collector.warnings, items=[
+        dict(title=item.title, stage=notice_stage(item.title), url=item.url, snippet=item.snippet,
+             published=item.publish_date, site=SITES[urlsplit(item.url).hostname])
+        for item in items
+    ]))
+
+
+@intelligence_bp.route('/public-import', methods=['POST'])
+@admin_required
+def public_import():
+    from collectors.public_tenders import TOPICS, official_url, matches, past_deadline
+    from routes.leads import _ensure_manual_source
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), str)
+                                             for k in ('topic', 'title', 'url', 'content')):
+        return jsonify(code=400, message='请填写完整公告')
+    topic, title, content = (data[k].strip() for k in ('topic', 'title', 'content'))
+    url = official_url(data['url'])
+    if not url or len(url) > 500:
+        return jsonify(code=400, message='请填写支持的官方网站 .htm 或 .html 公告原文地址')
+    if topic not in TOPICS or not 5 <= len(title) <= 250 or not matches(topic, title, url, content):
+        return jsonify(code=400, message='公告标题须匹配当前专题，且不能为结果或终止公告')
+    if not 50 <= len(content) <= 50000:
+        return jsonify(code=400, message='请粘贴 50 至 50000 字的公开正文')
+    if past_deadline(content):
+        return jsonify(code=400, message='公告已过截止日期，请核对最新变更公告')
+    rid, created = _save_raw_intelligence(_ensure_manual_source(get_db()), url, title, content,
+                                          snippet=content[:300], keywords_matched=topic)
+    if created:
+        record_operation_log(request.current_user['username'], '收录', '原始情报库', str(rid))
+    return jsonify(code=200, message='已收录，待分析' if created else '原文已收录', data={'id': rid})
 
 
 @intelligence_bp.route('', methods=['GET'])
@@ -31,7 +93,7 @@ def list_intelligence():
     offset = (page - 1) * per_page
 
     sql = """
-        SELECT ri.id, ri.source_id, ri.url, ri.title, ri.publish_date,
+        SELECT ri.id, ri.source_id, ri.url, ri.title, ri.publish_date, ri.keywords_matched, ri.attachment_path,
                ri.collected_at, ri.status, ri.error_message,
                ls.name as source_name,
                il.id as lead_id, il.score as lead_score, il.score_grade as lead_grade,
@@ -43,6 +105,13 @@ def list_intelligence():
         WHERE 1=1
     """
     params = []
+    stage = request.args.get('stage', '')
+    if stage:
+        if stage not in EARLY:
+            return jsonify(code=400, message='未知采购阶段')
+        condition, values = stage_filter(stage)
+        sql += condition
+        params.extend(values)
     if status:
         sql += " AND ri.status = ?"
         params.append(status)
@@ -59,7 +128,7 @@ def list_intelligence():
     rows = db.execute(sql, params).fetchall()
     return jsonify({
         'code': 200,
-        'data': [dict(r) for r in rows],
+        'data': [dict(r, stage=notice_stage(r['title'])) for r in rows],
         'total': total,
         'page': page,
         'per_page': per_page

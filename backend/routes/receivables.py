@@ -13,6 +13,7 @@
 """
 import json
 from services.balances import balances
+from services.allocation import attach_allocations, prepare
 import logging
 from datetime import datetime, date
 from io import BytesIO
@@ -358,6 +359,8 @@ def list_receivables():
             it['payback_plan'] = json.dumps(auto_plans[it['contract_id']], ensure_ascii=False)
             it['plan_from_forecast'] = True  # 标记：来自合同管理月度预计回款，非人工填报
 
+    attach_allocations(cur, items)
+
     # 汇总
     total_recv = round(sum(float(i.get('receivable') or 0) for i in items), 2)
     total_asset = round(sum(float(i.get('contract_asset') or 0) for i in items), 2)
@@ -510,6 +513,48 @@ def create_snapshot():
                              'snapshot_date': date_str, 'count': n}})
 
 
+def _auto_plan(cur, contract_id, quarter, nodes, after, lock=False):
+    cur.execute("SELECT snapshot_date FROM receivable_snapshots WHERE quarter=? AND contract_id=?"
+                + (" FOR UPDATE" if lock else ""), (quarter, contract_id))
+    row = cur.fetchone()
+    if not row:
+        raise ValueError('当前季度没有该合同快照')
+    cur.execute("SELECT payback_plan FROM receivable_overrides WHERE quarter=? AND contract_id=?"
+                + (" FOR UPDATE" if lock else ""), (quarter, contract_id))
+    saved = cur.fetchone()
+    previous = json.loads(saved['payback_plan'] or '[]') if saved else []
+    if not isinstance(previous, list) or any(not isinstance(p, dict) or p.get('received') or
+                                            float(p.get('applied') or 0) for p in previous):
+        raise ValueError('已有手工核销，不能覆盖，请先人工核对')
+    anchor = (previous[0].get('auto_after') if previous else None) or str(row['snapshot_date'])[:10]
+    if anchor != after:
+        raise ValueError('起算日已变化，请刷新后重新预览')
+    plan = prepare(nodes, anchor)
+    item = {'contract_id': contract_id, 'payback_plan': plan}
+    attach_allocations(cur, [item])
+    if item['allocation'].get('error'):
+        raise ValueError(item['allocation']['error'])
+    return plan, item['allocation']
+
+
+@receivables_bp.route('/allocation-preview/<int:contract_id>', methods=['POST'])
+@token_required
+def allocation_preview(contract_id):
+    payload = request.current_user
+    body = request.get_json(silent=True) or {}
+    cur = get_db().cursor()
+    if not _is_receivables_admin(payload):
+        cur.execute("SELECT owner_id FROM contracts WHERE id=?", (contract_id,))
+        row = cur.fetchone()
+        if not row or row['owner_id'] != payload['username']:
+            return jsonify({'code': 403, 'message': '仅可预览本人负责的合同'})
+    try:
+        _, result = _auto_plan(cur, contract_id, body.get('quarter'), body.get('payback_plan'), body.get('auto_after'))
+        return jsonify({'code': 200, 'data': result})
+    except (TypeError, ValueError) as exc:
+        return jsonify({'code': 400, 'message': str(exc)})
+
+
 @receivables_bp.route('/override/<int:contract_id>', methods=['PUT'])
 @token_required
 def save_override(contract_id):
@@ -566,6 +611,18 @@ def save_override(contract_id):
         row = cur.fetchone()
         if not row or row['owner_id'] != username:
             return jsonify({'code': 403, 'message': '仅可填报自己负责的项目', 'data': None})
+
+    if plan_str is not None:
+        if body.get('auto_after'):
+            try:
+                plans, result = _auto_plan(cur, contract_id, quarter, plans, body['auto_after'], lock=True)
+                if result != body.get('preview'):
+                    return jsonify({'code': 409, 'message': '分摊结果已变化，请重新预览'})
+                plan_str = json.dumps(plans, ensure_ascii=False)
+            except (TypeError, ValueError) as exc:
+                return jsonify({'code': 400, 'message': str(exc)})
+        elif any('auto_after' in node for node in plans):
+            return jsonify({'code': 400, 'message': '启用自动核销前请先预览'})
 
     now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     try:
@@ -1050,6 +1107,22 @@ def import_apply():
                     plan_str = payback_plan
                 else:
                     return jsonify({'code': 400, 'message': f'合同{cid} payback_plan 格式错误', 'data': None})
+
+            if plan_str is not None:
+                cur.execute("SELECT payback_plan FROM receivable_overrides WHERE quarter=? AND contract_id=? FOR UPDATE",
+                            (quarter, cid))
+                old = cur.fetchone()
+                try:
+                    previous = json.loads(old['payback_plan']) if old and old['payback_plan'] else []
+                    incoming = json.loads(plan_str)
+                    if not isinstance(incoming, list) or not isinstance(previous, list) or any(
+                        not isinstance(p, dict) or p.get('auto_after') or p.get('received') or p.get('applied')
+                        for p in previous + incoming
+                    ):
+                        raise ValueError
+                except (ValueError, TypeError):
+                    db.rollback()
+                    return jsonify({'code': 409, 'message': f'合同{cid}含核销记录或计划格式异常，请取消导入该字段后重试'})
 
             for v in (customer_nature, cust_risk, payback_risk, plan_str):
                 if v:

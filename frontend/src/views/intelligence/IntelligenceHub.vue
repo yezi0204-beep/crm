@@ -4,6 +4,9 @@
       <el-tab-pane lazy v-if="canViewIntel" label="📡 原始情报" name="intel">
         <Intelligence />
       </el-tab-pane>
+      <el-tab-pane lazy v-if="canViewIntel || canViewLeads" label="公开商机" name="public">
+        <PublicTenders />
+      </el-tab-pane>
       <el-tab-pane lazy v-if="canViewLeads" label="🎯 AI商机识别" name="ai-leads">
         <IntelligenceLeads />
       </el-tab-pane>
@@ -18,6 +21,7 @@
 import { defineAsyncComponent, ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../../stores/auth'
+const PublicTenders = defineAsyncComponent(() => import('./PublicTenders.vue'))
 const Intelligence = defineAsyncComponent(() => import('./Intelligence.vue'))
 const IntelligenceLeads = defineAsyncComponent(() => import('./IntelligenceLeads.vue'))
 const Leads = defineAsyncComponent(() => import('./Leads.vue'))
@@ -34,6 +38,7 @@ const activeTab = ref('')
 // 按 URL query ?tab= 定位标签页，默认主任看情报、应用中心看线索
 function resolveTab() {
   const q = String(route.query.tab || '')
+  if (q === 'public' && (canViewIntel.value || canViewLeads.value)) return 'public'
   if (q === 'ai-leads' && canViewLeads.value) return 'ai-leads'
   if (q === 'leads' && canViewLeads.value) return 'leads'
   if (q === 'intel' && canViewIntel.value) return 'intel'

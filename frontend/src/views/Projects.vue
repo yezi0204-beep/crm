@@ -11,7 +11,8 @@
     <el-tabs v-model="activeTab" @tab-change="onTabChange">
       <el-tab-pane label="商机项目" name="business">
         <el-card>
-          <el-table :data="projectsData" stripe max-height="70vh" v-loading="loading">
+          <el-checkbox v-model="managedOnly">仅看我担任项目经理的商机项目</el-checkbox>
+          <el-table :data="shownProjects" stripe max-height="70vh" v-loading="loading">
             <el-table-column prop="project_name" label="项目名称" sortable min-width="180" show-overflow-tooltip />
             <el-table-column prop="customer_name" label="客户名称" sortable width="140" show-overflow-tooltip />
             <el-table-column prop="stage" label="阶段" sortable width="100">
@@ -287,11 +288,18 @@
 </template>
 
 <script setup>
+import { useRoute } from 'vue-router'
+import { useAuthStore } from '../stores/auth'
 import { ref, computed, reactive, onMounted } from 'vue'
 import api from '../api'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const projectsData = ref([])
+const auth = useAuthStore()
+const managedOnly = ref(useRoute().query.managed === '1')
+const shownProjects = computed(() => managedOnly.value
+  ? projectsData.value.filter(p => p.manager === auth.username)
+  : projectsData.value)
 const loading = ref(false)
 const contractsData = ref([])
 const contractLoading = ref(false)

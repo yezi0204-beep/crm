@@ -36,18 +36,24 @@
     </div>
 
     <el-collapse style="margin-bottom:12px">
-      <el-collapse-item title="按来源核对签约和预测（当前筛选范围，金额单位为元）" name="channel">
+      <el-collapse-item title="签约核对与月度预测（当前筛选范围，金额单位为元）" name="channel">
+        <el-radio-group v-model="forecastGroup" size="small" style="margin-bottom:10px">
+          <el-radio-button label="source">按来源</el-radio-button>
+          <el-radio-button label="month">按预计成交月</el-radio-button>
+        </el-radio-group>
         <el-table :data="channelSummary" size="small" stripe>
-          <el-table-column prop="source" label="商机来源" min-width="140" />
+          <el-table-column prop="source" :label="forecastGroup === 'month' ? '预计成交月' : '商机来源'" min-width="140" />
           <el-table-column prop="count" label="商机数" />
           <el-table-column prop="contacted" label="有跟进记录" />
           <el-table-column prop="lost" label="输单" />
           <el-table-column prop="won" label="已签商机" />
           <el-table-column prop="signed" label="签约额" />
           <el-table-column prop="remaining" label="待签预算" />
+          <el-table-column prop="stale" label="逾期待签" />
+          <el-table-column prop="undated" label="未排期待签" />
           <el-table-column prop="weighted" label="加权预测" />
         </el-table>
-        <small>统计关联的有效非框架合同。待签预算仅含进行中且概率低于 100% 的商机，按剩余预算乘成交概率计算预测。查看输单请选择全部或输单。</small>
+        <small>统计关联的有效非框架合同。待签预算仅含进行中且概率低于 100% 的商机，加权预测只计算本月及未来有排期的剩余预算。逾期与未排期单列。按月分组依据预计成交月，签约额不代表当月实际签约。查看输单请选择全部或输单。</small>
       </el-collapse-item>
     </el-collapse>
     <div v-if="hasProbFilter" class="prob-filter-bar">
@@ -422,6 +428,7 @@
 </template>
 
 <script setup>
+import { forecastSummary } from '../utils/forecast.mjs'
 import { ref, reactive, computed, onMounted } from 'vue'
 import { Plus, Download, Filter } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -477,27 +484,8 @@ const filteredBusiness = computed(() => {
   return result
 })
 
-const channelSummary = computed(() => {
-  const groups = new Map()
-  for (const b of filteredBusiness.value) {
-    const source = b.source || '未填写'
-    if (!groups.has(source)) groups.set(source, {source, count:0, contacted:0, lost:0, won:0, signed:0, remaining:0, weighted:0})
-    const group = groups.get(source)
-    group.count++
-    if (b.first_contact) group.contacted++
-    if (b.outcome === 'lost') group.lost++
-    if (b.signed_amount > 0) group.won++
-    group.signed += Number(b.signed_amount || 0)
-    const probability = Number(b.probability || 0)
-    if (b.status === 'active' && probability < 100) {
-      group.remaining += Number(b.remaining_amount || 0)
-      group.weighted += Number(b.remaining_amount || 0) * probability / 100
-    }
-  }
-  return Array.from(groups.values(), g => ({
-    ...g, signed:g.signed.toFixed(2), remaining:g.remaining.toFixed(2), weighted:g.weighted.toFixed(2)
-  }))
-})
+const forecastGroup = ref('source')
+const channelSummary = computed(() => forecastSummary(filteredBusiness.value, forecastGroup.value))
 
 const handleSearch = () => {}
 

@@ -175,6 +175,8 @@
 </template>
 
 <script setup>
+import { useRoute } from 'vue-router'
+const route = useRoute()
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import api from '../api'
 import { ElMessage } from 'element-plus'
@@ -274,7 +276,11 @@ const getDaysClass = (dueDate) => {
 let refreshInterval = null
 
 onMounted(() => {
-  fetchAlerts()
+  fetchAlerts().then(() => {
+    const task = alerts.value.find(item => item.id === route.query.task)
+    if (task) openAction(task)
+    else if (route.query.task) ElMessage.info('该事项已处理或已不在预警范围内')
+  })
   refreshInterval = setInterval(fetchAlerts, 30000)
 })
 

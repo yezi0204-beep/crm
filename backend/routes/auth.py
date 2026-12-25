@@ -121,7 +121,7 @@ def get_user_info():
     cursor = db.cursor()
     cursor.execute("SELECT role FROM user_roles WHERE username = ?", (payload['username'],))
     rows = cursor.fetchall()
-    roles = [r['role'] for r in rows] if rows else [payload['role']]
+    roles = list(dict.fromkeys([payload['role'], *(r['role'] for r in rows)]))
 
     cursor.execute("SELECT department FROM users WHERE username = ?", (payload['username'],))
     dept_row = cursor.fetchone()

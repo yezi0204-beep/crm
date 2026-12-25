@@ -34,7 +34,8 @@ from datetime import datetime
 import requests as http_requests
 from flask import request, jsonify
 
-from extensions import get_db, token_required, record_operation_log
+from services.customer_match import candidates
+from extensions import get_db, token_required, record_operation_log, user_can
 
 from . import leads_bp
 
@@ -1876,7 +1877,7 @@ def evaluate_single_lead(lead_id):
 @leads_bp.route('/api/leads/<int:lead_id>/assign', methods=['POST'])
 @token_required
 def assign_lead(lead_id):
-    """分配线索：创建客户 + 自动生成商机，归属指定销售，线索标记为 imported。
+    """分配线索：关联或创建客户 + 自动生成商机，归属指定销售，线索标记为 imported。
 
     请求体：assigned_to（可选，默认用 AI 推荐分配）
 
@@ -1888,11 +1889,13 @@ def assign_lead(lead_id):
     data = request.get_json(silent=True) or {}
     db = get_db()
     cursor = db.cursor()
-    cursor.execute("SELECT * FROM scraped_leads WHERE id=?", (lead_id,))
+    cursor.execute("SELECT * FROM scraped_leads WHERE id=? FOR UPDATE", (lead_id,))
     row = cursor.fetchone()
     if not row:
         return jsonify({'code': 404, 'message': '线索不存在', 'data': None})
     lead = dict(row)
+    if lead.get('business_id') or lead.get('status') == 'imported':
+        return jsonify({'code': 409, 'message': '该线索已分配，请刷新列表', 'data': None})
 
     assigned_to = data.get('assigned_to') or lead.get('assigned_to')
     if not assigned_to:
@@ -1904,15 +1907,29 @@ def assign_lead(lead_id):
         return jsonify({'code': 400, 'message': '无可分配的销售人员', 'data': None})
 
     try:
-        new_cust_id, new_biz_id = _do_assign_lead(cursor, lead, assigned_to)
+        cursor.execute("SELECT username FROM users WHERE username=? AND status='在职'", (assigned_to,))
+        if not cursor.fetchone():
+            return jsonify({'code': 400, 'message': '负责人无效'})
+        username = payload['username']
+        matches = candidates(cursor, lead, username, user_can(username, 'data.view_all'), assigned_to)
+        selected = data.get('customer_id')
+        if selected is not None:
+            if not any(r['id'] == selected and r['reusable'] for r in matches):
+                return jsonify({'code': 409, 'message': '客户归属或匹配结果已变化，请重新选择',
+                                'data': {'matches': matches}})
+        elif matches and data.get('confirm_new') is not True:
+            return jsonify({'code': 409, 'message': '发现相似客户，请确认客户档案',
+                            'data': {'matches': matches}})
+        new_cust_id, new_biz_id = _do_assign_lead(cursor, lead, assigned_to, selected)
+        action = '关联已有客户' if selected is not None else '新建客户'
         db.commit()
         cursor.execute("SELECT name FROM users WHERE username=?", (assigned_to,))
         sp = cursor.fetchone()
         sp_name = sp['name'] if sp else assigned_to
         record_operation_log(payload['username'], '分配线索', '智能线索管理',
                              f'线索「{lead.get("company")}」分配给 {sp_name}，'
-                             f'已创建客户 ID:{new_cust_id} + 商机 ID:{new_biz_id}')
-        return jsonify({'code': 200, 'message': f'已分配给 {sp_name}，已创建客户和商机',
+                             f'{action} ID:{new_cust_id} + 商机 ID:{new_biz_id}')
+        return jsonify({'code': 200, 'message': f'已分配给 {sp_name}，{action}并创建商机',
                         'data': {'customer_id': new_cust_id,
                                  'business_id': new_biz_id,
                                  'assigned_to': assigned_to}})
@@ -1921,23 +1938,25 @@ def assign_lead(lead_id):
         return jsonify({'code': 500, 'message': str(e), 'data': None})
 
 
-def _do_assign_lead(cursor, lead, assigned_to):
+def _do_assign_lead(cursor, lead, assigned_to, customer_id=None):
     """单条线索执行分配核心（与 HTTP 解耦，便于批量复用；不 commit，由外层控制事务）。
     返回 (new_cust_id, new_biz_id)。抛异常由外层统一处理（rollback/记录失败）。
     """
     lead_id = lead['id']
-    # 1) 创建客户，归属该销售
-    cursor.execute("""
-        INSERT INTO customers (name, company, phone, level, source, owner_id,
-                               contact_name, industry, region, created_at, last_follow)
-        VALUES (?, ?, ?, 'C', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-    """, (
-        lead.get('contact_name') or lead.get('company'),
-        lead.get('company'), lead.get('phone', ''),
-        f'智能线索-{lead.get("source", "")}', assigned_to,
-        lead.get('contact_name', ''), lead.get('industry', ''), lead.get('region', ''),
-    ))
-    new_cust_id = cursor.lastrowid
+    new_cust_id = customer_id
+    if customer_id is None:
+        # 1) 创建客户，归属该销售
+        cursor.execute("""
+            INSERT INTO customers (name, company, phone, level, source, owner_id,
+                                   contact_name, industry, region, created_at, last_follow)
+            VALUES (?, ?, ?, 'C', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        """, (
+            lead.get('contact_name') or lead.get('company'),
+            lead.get('company'), lead.get('phone', ''),
+            f'智能线索-{lead.get("source", "")}', assigned_to,
+            lead.get('contact_name', ''), lead.get('industry', ''), lead.get('region', ''),
+        ))
+        new_cust_id = cursor.lastrowid
 
     # 2) 自动创建商机：线索转化为商机（引导需求阶段），形成"线索→商机→合同"完整链路
     biz_title = (lead.get('opportunity_name') or lead.get('company') or '新商机').strip()
@@ -2202,16 +2221,8 @@ def allocation_confirm():
     if not dedup:
         return jsonify({'code': 400, 'message': '分配数据无效', 'data': None})
 
-    # 一次性载入所有线索（避免 N+1）
-    ids = list(dedup.keys())
-    ph = ','.join('?' * len(ids))
-    cursor.execute(f"SELECT * FROM scraped_leads WHERE id IN ({ph})", ids)
-    lead_map = {r['id']: dict(r) for r in cursor.fetchall()}
-
-    # 缓存 user->name 用于日志
-    cursor.execute("SELECT username, name FROM users")
-    user_names = {r['username']: r['name'] for r in cursor.fetchall()}
-
+    ids = list(dedup)
+    view_all = user_can(payload['username'], 'data.view_all')
     success_count = 0
     fail_count = 0
     failures = []
@@ -2224,16 +2235,16 @@ def allocation_confirm():
             fail_count += 1
             failures.append({'lead_id': lid, 'message': f'负责人无效：{assigned_to or "空"}'})
             continue
-        lead = lead_map.get(lid)
-        if not lead:
-            fail_count += 1
-            failures.append({'lead_id': lid, 'message': '线索不存在'})
-            continue
-        if lead.get('status') == 'imported':
-            fail_count += 1
-            failures.append({'lead_id': lid, 'message': '线索已分配，跳过'})
-            continue
         try:
+            cursor.execute("SELECT * FROM scraped_leads WHERE id=? FOR UPDATE", (lid,))
+            row = cursor.fetchone()
+            if not row:
+                raise ValueError('线索不存在')
+            lead = dict(row)
+            if lead.get('status') == 'imported' or lead.get('business_id'):
+                raise ValueError('线索已分配，跳过')
+            if candidates(cursor, lead, payload['username'], view_all, assigned_to):
+                raise ValueError('疑似重复客户，请在单条分配中确认')
             _do_assign_lead(cursor, lead, assigned_to)
             db.commit()
             success_count += 1

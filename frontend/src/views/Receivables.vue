@@ -86,7 +86,9 @@
           <el-table-column label="回款计划" min-width="220">
             <template #default="{ row }">
               <div class="plan-cell" @click="editPlan(row)">
-                <template v-if="planListOf(row).length">
+                <el-tag v-if="row.allocation?.error" type="danger">{{ row.allocation.error }}</el-tag>
+                <template v-else-if="planListOf(row).length">
+                  <small v-if="row.allocation">自动核销 · 截至今天，未分摊 {{ formatMoney(row.allocation.surplus) }} 元</small>
                   <div v-for="(p, i) in planListOf(row)" :key="i" class="plan-item">
                     <span>{{ p.node }} · {{ p.date || '未预计' }}</span>
                     <el-tag :type="nodeState(p).type" size="small">{{ nodeState(p).text }}</el-tag>
@@ -200,7 +202,14 @@
         <div><strong>{{ editingRow.customer_name }}</strong> · {{ editingRow.project_name }}</div>
         <div class="plan-sub">应收账款：{{ formatMoney(editingRow.receivable) }} 元</div>
       </div>
-      <p>手工分摊仅用于催收跟踪，不修改回款账。分次收款请填写最近到账日。逾期按今天计算。</p>
+      <el-switch v-model="autoMode" active-text="自动核销" inactive-text="手工核销" :disabled="savingPlan || previewing" />
+      <template v-if="autoMode">
+        <p>按约定到期日从早到晚分摊，未填到期日的排最后。只计 {{ anchor }} 之后至今天有日期的回款，继承计划沿用原起算日。此处反映实时催收进度，不改变季度快照。</p>
+        <el-button :loading="previewing" :disabled="savingPlan" @click="previewPlan">预览流水分摊</el-button>
+        <span v-if="preview"> 已核销 {{ formatMoney(preview.applied) }} 元 · 未分摊 {{ formatMoney(preview.surplus) }} 元</span>
+        <p v-if="editingRow?.allocation?.error">{{ editingRow.allocation.error }}</p>
+      </template>
+      <p v-else>{{ editingRow?.allocation ? '保存后停止自动分摊，请核对手工金额。' : '手工分摊仅用于催收跟踪，不修改回款账。分次收款请填写最近到账日。' }}</p>
       <el-table :data="planList" size="small" border>
         <el-table-column label="回款节点" width="180">
           <template #default="{ row }">
@@ -215,10 +224,19 @@
         <el-table-column label="约定到期日" width="160">
           <template #default="{row}"><el-date-picker v-model="row.due" type="date" value-format="YYYY-MM-DD" size="small" style="width:140px" /></template>
         </el-table-column>
-        <el-table-column label="已核销(元)" width="140">
+        <el-table-column v-if="autoMode" label="分摊流水（元）" min-width="190">
+          <template #default="{ $index }">
+            <span v-if="!preview">请预览</span>
+            <template v-else>
+              <strong>已核销 {{ formatMoney(preview.nodes[$index]?.applied) }}</strong>
+              <div v-for="link in preview.nodes[$index]?.links" :key="link.id">#{{ link.id }} · {{ link.date }} · {{ formatMoney(link.amount) }}</div>
+            </template>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="!autoMode" label="已核销(元)" width="140">
           <template #default="{row}"><el-input-number v-model="row.applied" :min="0" :max="Number(row.amt || 0)" :precision="2" :controls="false" size="small" style="width:115px" /></template>
         </el-table-column>
-        <el-table-column label="实际收款日" width="160">
+        <el-table-column v-if="!autoMode" label="实际收款日" width="160">
           <template #default="{row}"><el-date-picker v-model="row.received" type="date" value-format="YYYY-MM-DD" size="small" style="width:140px" /></template>
         </el-table-column>
         <el-table-column label="预计 / 承诺日" width="160">
@@ -237,14 +255,14 @@
       </div>
       <template #footer>
         <el-button @click="planDialog = false">取消</el-button>
-        <el-button type="primary" :loading="savingPlan" @click="savePlan">保存</el-button>
+        <el-button type="primary" :loading="savingPlan" :disabled="previewing || (autoMode && !preview)" @click="savePlan">保存</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import { useAuthStore } from '../stores/auth'
@@ -324,6 +342,7 @@ const nodeState = p => {
 }
 
 const planListOf = (row) => {
+  if (row.allocation?.nodes) return row.allocation.nodes
   if (!row.payback_plan) return []
   try {
     const plans = typeof row.payback_plan === 'string' ? JSON.parse(row.payback_plan) : row.payback_plan
@@ -557,7 +576,38 @@ const saveOverride = async (row, field, value) => {
   }
 }
 
+const autoMode = ref(false)
+const preview = ref(null)
+const previewing = ref(false)
+const anchor = ref('')
+const planQuarter = ref('')
+const cleanPlan = () => planList.value.filter(p => p.node || p.amt || p.date || p.due || p.applied || p.received)
+let revision = 0
+watch([autoMode, planList], () => {
+  revision++
+  preview.value = null
+}, { deep:true, flush:'sync' })
+
+const previewPlan = async () => {
+  const version = revision
+  preview.value = null
+  previewing.value = true
+  try {
+    const resp = await api.post(`/receivables/allocation-preview/${editingRow.value.contract_id}`, {
+      quarter:planQuarter.value, payback_plan:planList.value, auto_after:anchor.value
+    })
+    if (version !== revision) return
+    if (resp.code === 200) preview.value = resp.data
+    else ElMessage.warning(resp.message)
+  } catch (e) {
+    ElMessage.error('无法预览分摊，请稍后重试')
+  } finally {
+    previewing.value = false
+  }
+}
+
 const editPlan = (row) => {
+  planQuarter.value = filterQuarter.value
   editingRow.value = row
   try {
     const plans = row.payback_plan
@@ -570,15 +620,21 @@ const editPlan = (row) => {
   if (!planList.value.length) {
     planList.value = [{ node: '', amt: null, date: '' }]
   }
+  anchor.value = planList.value[0]?.auto_after || String(row.snapshot_date || '').slice(0,10)
+  autoMode.value = Boolean(planList.value[0]?.auto_after)
+  planList.value.forEach(p => { delete p.auto_after })
   planDialog.value = true
+  if (autoMode.value) previewPlan()
 }
 
 const savePlan = async () => {
   savingPlan.value = true
   try {
-    const cleaned = planList.value.filter(p => p.node || p.amt || p.date || p.due || p.applied || p.received)
+    const cleaned = autoMode.value ? planList.value : cleanPlan()
     const resp = await api.put(`/receivables/override/${editingRow.value.contract_id}`, {
-      quarter: filterQuarter.value,
+      quarter: planQuarter.value,
+      auto_after: autoMode.value ? anchor.value : null,
+      preview: preview.value,
       payback_plan: cleaned,
     })
     if (resp.code === 200) {

@@ -13,6 +13,9 @@
       <div class="filter-bar">
         <el-input v-model="search" placeholder="搜索标题/正文" clearable style="width:260px"
                   @keyup.enter="loadData" @clear="loadData" />
+        <el-select v-model="filterStage" placeholder="前期阶段" clearable style="width:140px" @change="page = 1; loadData()">
+          <el-option v-for="s in ['采购意向', '需求征集', '预算公开']" :key="s" :label="s" :value="s" />
+        </el-select>
         <el-select v-model="filterStatus" placeholder="状态" clearable style="width:110px" @change="loadData">
           <el-option label="待处理" value="pending" />
           <el-option label="处理中" value="processing" />
@@ -39,7 +42,12 @@
 
       <el-table :data="list" v-loading="loading" border style="margin-top:12px" @selection-change="onSelectionChange">
         <el-table-column type="selection" width="45" />
-        <el-table-column prop="title" label="标题" min-width="260" show-overflow-tooltip />
+        <el-table-column prop="title" label="标题" min-width="260" show-overflow-tooltip>
+          <template #default="{row}">
+            <el-tag v-if="row.stage && row.stage !== '其他'" type="success" size="small">{{ row.stage }}</el-tag>
+            {{ row.title }}
+          </template>
+        </el-table-column>
         <el-table-column label="命中关键词" min-width="140">
           <template #default="{row}">
             <template v-if="parseMatched(row.keywords_matched).length">
@@ -252,6 +260,7 @@ const total = ref(0)
 const page = ref(1)
 const perPage = ref(20)
 const search = ref('')
+const filterStage = ref('')
 const filterStatus = ref('')
 const stats = ref({})
 const showDetail = ref(false)
@@ -338,6 +347,7 @@ async function loadData() {
   try {
     const params = { page: page.value, per_page: perPage.value }
     if (search.value) params.search = search.value
+    if (filterStage.value) params.stage = filterStage.value
     if (filterStatus.value) params.status = filterStatus.value
     const res = await api.get('/intelligence', params)
     list.value = res.data || []

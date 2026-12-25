@@ -400,7 +400,7 @@ def get_alerts():
     return jsonify({'code': 200, 'message': 'success', 'data': {'alerts': alerts, 'count': len(alerts)}})
 
 
-def _open_alerts(cursor, username):
+def _open_alerts(cursor, username, *, workbench=False):
     today = datetime.now().date()
     end = (today + timedelta(days=7)).isoformat()
     month = (today.replace(day=1) + timedelta(days=32)).strftime('%Y-%m')
@@ -415,7 +415,10 @@ def _open_alerts(cursor, username):
         alerts.append({'id': key, 'type': kind, field: row['id'], 'title': title,
                        'detail': text, 'due_date': due, 'amount': amount, 'owner': row['owner_name']})
 
-    cursor.execute("""SELECT c.id, c.contract_name, c.expected_income_date, c.acceptance_date,
+        if workbench:
+            alerts[-1]['mine'] = row['owner_id'] == username
+
+    cursor.execute("""SELECT c.id, c.owner_id, c.contract_name, c.expected_income_date, c.acceptance_date,
         c.total_amt, c.paid_amt, u.name AS owner_name
         FROM contracts c LEFT JOIN users u ON u.username=c.owner_id
         WHERE c.status='执行中'""" + ('' if all_data else ' AND c.owner_id=?'), args)
@@ -433,7 +436,7 @@ def _open_alerts(cursor, username):
         if due and today.isoformat() <= due <= end and accepted < float(row['total_amt'] or 0):
             add('acceptance', row, '验收预警', f'合同「{name}」待验收', due)
 
-    cursor.execute("""SELECT b.id, b.title, b.status, b.predict_date, b.reject_reason, b.created_at,
+    cursor.execute("""SELECT b.id, b.owner_id, b.title, b.status, b.predict_date, b.reject_reason, b.created_at,
         b.source, b.probability, u.name AS owner_name,
         EXISTS(SELECT 1 FROM follow_logs f WHERE f.ref_type='business' AND f.ref_id=b.id
                AND f.content <> '') AS contacted

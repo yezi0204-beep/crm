@@ -223,12 +223,19 @@
         </div>
         <el-form label-width="90px" style="margin-top:16px">
           <el-form-item label="分配给">
-            <el-select v-model="assignForm.assigned_to" placeholder="选择销售人员" filterable style="width:100%">
+            <el-select v-model="assignForm.assigned_to" :disabled="assigning" @change="resetMatches" placeholder="选择销售人员" filterable style="width:100%">
               <el-option v-for="s in salespeople" :key="s.username" :label="`${s.name}（当前${s.biz_count}单）`" :value="s.username" />
             </el-select>
           </el-form-item>
+          <el-form-item v-if="matches.length" label="客户档案">
+            <el-select v-model="customerChoice" placeholder="请选择已有档案或确认另建" style="width:100%">
+              <el-option v-for="m in matches" :key="m.id" :value="m.id" :disabled="!m.reusable"
+                :label="[m.company, m.name, '#' + m.id, m.reusable ? '' : '销售无归属权限'].filter(Boolean).join(' · ')" />
+              <el-option value="new" label="已核对，确认为不同客户，另建档案" />
+            </el-select>
+          </el-form-item>
         </el-form>
-        <div class="assign-tip">分配后将自动创建客户 + 商机（引导需求阶段）并归属该销售，线索标记为已分配</div>
+        <div class="assign-tip">按公司名称或电话查重。关联已有客户只新增商机，保留原客户资料和负责人。</div>
       </div>
       <template #footer>
         <el-button @click="assignVisible = false">取消</el-button>
@@ -1090,6 +1097,12 @@ const dimPercent = (val, key) => {
 const assignVisible = ref(false)
 const detailVisible = ref(false)
 const currentLead = ref(null)
+const matches = ref([])
+const customerChoice = ref(null)
+const resetMatches = () => {
+  matches.value = []
+  customerChoice.value = null
+}
 const assignForm = ref({ assigned_to: '' })
 
 const statusLabel = (s) => ({ pending: '待评估', evaluated: '已评估', imported: '已分配' }[s] || s)
@@ -1203,6 +1216,7 @@ const handleCleanup = async () => {
 }
 
 const openAssignDialog = async (row) => {
+  resetMatches()
   currentLead.value = row
   assignForm.value.assigned_to = row.assigned_to || ''
   await loadSalespeople()
@@ -1215,11 +1229,23 @@ const openAssignDialog = async (row) => {
 
 const handleAssign = async () => {
   if (!assignForm.value.assigned_to) { ElMessage.warning('请选择销售人员'); return }
+  if (matches.value.length && !customerChoice.value) return ElMessage.warning('请先核对客户档案')
   assigning.value = true
+  const leadId = currentLead.value.id
   try {
-    const resp = await api.post(`/leads/${currentLead.value.id}/assign`, { assigned_to: assignForm.value.assigned_to })
+    const choice = customerChoice.value
+    const resp = await api.post(`/leads/${leadId}/assign`, {
+      assigned_to: assignForm.value.assigned_to,
+      customer_id: typeof choice === 'number' ? choice : null,
+      confirm_new: choice === 'new'
+    })
+    if (leadId !== currentLead.value?.id) return
+    if (resp.code === 409 && resp.data?.matches) {
+      matches.value = resp.data.matches
+      customerChoice.value = null
+      return ElMessage.warning(resp.message)
+    }
     if (resp.code === 200) {
-      // 分配成功：已自动创建客户 + 商机，提示完整链路信息
       const d = resp.data || {}
       const parts = [resp.message]
       if (d.customer_id) parts.push(`客户#${d.customer_id}`)
@@ -1395,7 +1421,7 @@ const confirmBatchAssign = async () => {
   if (!batchAllocations.value.length) { ElMessage.warning('暂无可分配线索'); return }
   try {
     await ElMessageBox.confirm(
-      `将批量执行 ${batchAllocations.value.length} 条线索分配，每条线索会自动创建客户+商机。` +
+      `将批量执行 ${batchAllocations.value.length} 条线索分配，疑似重复客户将跳过，请单条核对。其余线索将创建客户和商机。` +
       `此步骤由主任确认并执行，确定继续？`, '确认批量分配',
       { type: 'warning', confirmButtonText: '主任确认执行', cancelButtonText: '取消' }
     )

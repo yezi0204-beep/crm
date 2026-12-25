@@ -64,6 +64,7 @@ def _build_prompt(title, content, keywords, snippet=''):
 {text}
 
 重要判断规则：
+- 采购意向、需求征集和预算公开中有匹配业务的具体项目时，作为前期线索评估。说明预计采购时间或公开反馈渠道，不要将部门总预算当作项目金额。仅提取明确的响应或意见反馈截止日，发布日期、预算年度和预计采购时间不能填入 deadline。
 - 若为"中标公告/成交公告/结果公告/结果公示"（即项目已定标），is_relevant 必须为 false——项目已名花有主，不再作为可跟进商机。但仍提取中标方（写入 competitors）供竞争对手分析使用。
 
 请返回 JSON 格式（不要其他文字）：
@@ -293,15 +294,23 @@ def _rule_based_analysis(row, keywords):
 
     # 预算
     budget = ''
-    budget_match = re.search(r'预算[：:]*([0-9.]+)\s*万?元?', text)
+    from collectors.public_tenders import notice_stage
+    prefix = r'(?:项目|采购)预算' if notice_stage(row['title']) == '预算公开' else '预算'
+    budget_match = re.search(prefix + r'(?:金额)?[：:\s]*[0-9,.]+\s*(?:万|亿)?元?', text)
     if budget_match:
         budget = budget_match.group(0)
 
     # 截止日期
     deadline = ''
-    date_match = re.search(r'(20\d{2}[-/年]\d{1,2}[-/月]\d{1,2})', text)
+    date_match = re.search(
+        r'(?:截止时间|截止日期|反馈截止|投标截止|报价截止|报名截止)[：:\s为至]*'
+        r'(20\d{2})[-/年.](\d{1,2})[-/月.](\d{1,2})', text)
     if date_match:
-        deadline = date_match.group(1).replace('年', '-').replace('月', '-').replace('/', '-')
+        from datetime import date
+        try:
+            deadline = date(*map(int, date_match.groups())).isoformat()
+        except ValueError:
+            pass
 
     # 评分：关键词匹配 30 + 预算 10 + 紧迫性 10 = 最高 50
     score = min(len(matched) * 5, 30)

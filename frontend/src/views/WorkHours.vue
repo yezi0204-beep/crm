@@ -200,6 +200,8 @@
 </template>
 
 <script setup>
+import { useRoute } from 'vue-router'
+const route = useRoute()
 import { ref, computed, onMounted } from 'vue'
 import api from '../api'
 import { useAuthStore } from '../stores/auth'
@@ -213,7 +215,7 @@ const isApprover = computed(() =>
 )
 const isManager = computed(() => auth.has('workhour.manage'))
 
-const activeTab = ref('mine')
+const activeTab = ref(route.query.tab === 'approve' && isApprover.value ? 'approve' : 'mine')
 const loadingMine = ref(false)
 const loadingPending = ref(false)
 const loadingAll = ref(false)
@@ -288,7 +290,9 @@ const fetchPending = async () => {
   try {
     const res = await api.get('/work-hours/pending')
     if (res.code === 200) {
-      pendingList.value = res.data.items
+      const items = res.data.items
+      const index = items.findIndex(r => String(r.id) === route.query.record)
+      pendingList.value = index > 0 ? [items[index], ...items.filter((_, i) => i !== index)] : items
       pendingCount.value = res.data.count
     }
   } finally {

@@ -614,24 +614,10 @@ def delete(wh_id):
 # ============================================================
 # 项目经理审批
 # ============================================================
-@workhours_bp.route('/pending', methods=['GET'])
-@token_required
-def list_pending():
-    """待审批工时列表（数据级隔离）。
-
-    权限规则（支持身兼多职：销售+项目经理的用户可审批自己负责的项目工时）：
-      - workhour.manage（主任/院长/人力）：可见全部待审
-      - workhour.approve（项目经理，含身兼多职）：只能看到自己负责的项目/合同的待审工时
-        * business 类型：business.project_manager 或 owner_id = 当前用户
-        * contract 类型：contracts.owner_id = 当前用户
-      - 其他：403 无审批权限
-    """
-    payload = request.current_user
-    username = payload['username']
-    if not (user_can(username, 'workhour.manage') or
-            user_can(username, 'workhour.approve')):
-        return jsonify({'code': 403, 'message': '无审批权限', 'data': None})
-
+def pending_workhours(username):
+    """工作台和工时审批页共用范围，兼岗人员按权限并集判断。"""
+    if not (user_can(username, 'workhour.manage') or user_can(username, 'workhour.approve')):
+        return []
     db = get_db()
     if user_can(username, 'workhour.manage'):
         # 管理员：返回全部待审
@@ -669,6 +655,28 @@ def list_pending():
             )
             ORDER BY wh.submit_time ASC
         """, (username, username, username, username)).fetchall()
+    return rows
+
+
+@workhours_bp.route('/pending', methods=['GET'])
+@token_required
+def list_pending():
+    """待审批工时列表（数据级隔离）。
+
+    权限规则（支持身兼多职：销售+项目经理的用户可审批自己负责的项目工时）：
+      - workhour.manage（主任/院长/人力）：可见全部待审
+      - workhour.approve（项目经理，含身兼多职）：只能看到自己负责的项目/合同的待审工时
+        * business 类型：business.project_manager 或 owner_id = 当前用户
+        * contract 类型：contracts.owner_id = 当前用户
+      - 其他：403 无审批权限
+    """
+    payload = request.current_user
+    username = payload['username']
+    if not (user_can(username, 'workhour.manage') or
+            user_can(username, 'workhour.approve')):
+        return jsonify({'code': 403, 'message': '无审批权限', 'data': None})
+
+    rows = pending_workhours(username)
     data = [_row_to_dict(r) for r in rows]
     return jsonify({'code': 200, 'message': 'success',
                     'data': {'items': data, 'count': len(data)}})

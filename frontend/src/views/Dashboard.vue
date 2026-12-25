@@ -1,5 +1,6 @@
 <template>
   <div class="dashboard">
+    <PersonalWorkbench />
     <div class="stats-row">
       <el-card class="stat-card">
         <div class="stat-icon blue">👥</div>
@@ -354,31 +355,13 @@
             </el-table-column>
           </el-table>
         </el-card>
-        
-        <el-card class="alert-card">
-          <template #header>
-            <div class="card-header">
-              <span>⚠️ 待办提醒</span>
-              <el-button v-if="alerts.length > 0" size="small" type="text" @click="router.push('/alerts')">查看全部 →</el-button>
-            </div>
-          </template>
-          <div class="alert-list">
-            <div v-for="alert in alerts" :key="alert.id || alert.due_date + alert.title" class="alert-item">
-              <span class="alert-icon">{{ getAlertIcon(alert.type) }}</span>
-              <span class="alert-text">{{ alert.detail }}</span>
-              <span class="alert-time">{{ formatDueDate(alert.due_date) }}</span>
-            </div>
-            <div v-if="alerts.length === 0" class="alert-empty">
-              ✅ 暂无待办提醒
-            </div>
-          </div>
-        </el-card>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
+import PersonalWorkbench from '../components/PersonalWorkbench.vue'
 import { ref, onMounted, onUnmounted, watch, computed, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '../api'
@@ -398,7 +381,7 @@ const dashboardData = ref({
 const recentContracts = ref([])
 const salesRanking = ref([])
 
-const alerts = ref([])
+
 
 // 应用中心工作计划（今日/明日）
 const schedule = ref({ today: '', tomorrow: '', users: [] })
@@ -522,30 +505,6 @@ const getTrendClass = (trend) => {
   if (trend.growth_rate > 0) return 'up'
   if (trend.growth_rate < 0) return 'down'
   return 'flat'
-}
-
-// 预警图标映射
-const getAlertIcon = (type) => {
-  const map = { payment: '💸', acceptance: '✅', business: '📋' }
-  return map[type] || '⚠️'
-}
-
-// 预警日期截断到 YYYY-MM-DD
-const formatDueDate = (dateStr) => {
-  if (!dateStr) return ''
-  return dateStr.substring(0, 10)
-}
-
-// 真实预警：取前 5 条
-const fetchAlerts = async () => {
-  try {
-    const response = await api.get('/alerts')
-    if (response.code === 200 && response.data) {
-      alerts.value = (response.data.alerts || []).slice(0, 5)
-    }
-  } catch (e) {
-    console.error('获取预警失败', e)
-  }
 }
 
 const onYearChange = () => {
@@ -909,7 +868,6 @@ onMounted(async () => {
   await nextTick()
   await fetchDashboardData()
   fetchRecentContracts()
-  fetchAlerts()
   fetchSchedule()
   // AI 商机驾驶舱
   await nextTick()
@@ -1088,13 +1046,6 @@ onUnmounted(() => {
 .stat-trend.up { color: #4ecdc4; }
 .stat-trend.down { color: #ff6b6b; }
 .stat-trend.flat { color: #999; }
-
-.alert-empty {
-  text-align: center;
-  padding: 24px;
-  color: #999;
-  font-size: 13px;
-}
 
 .main-row {
   display: flex;
@@ -1284,42 +1235,6 @@ onUnmounted(() => {
 
 .contract-link:hover {
   text-decoration: underline;
-}
-
-.alert-card {
-  background: white;
-  border-radius: 16px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
-}
-
-.alert-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.alert-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px;
-  background: rgba(255, 71, 71, 0.05);
-  border-radius: 8px;
-}
-
-.alert-icon {
-  font-size: 16px;
-}
-
-.alert-text {
-  flex: 1;
-  font-size: 13px;
-  color: #333;
-}
-
-.alert-time {
-  font-size: 12px;
-  color: #ff6b6b;
 }
 
 /* AI 经营洞察 */

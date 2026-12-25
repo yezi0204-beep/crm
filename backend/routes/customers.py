@@ -8,6 +8,7 @@ from extensions import (
     LOGIN_ATTEMPTS, LOGIN_MAX_ATTEMPTS,
 )
 
+from services.customer_match import candidates
 from . import customers_bp
 from .custom_fields import validate_ext, parse_ext
 
@@ -113,6 +114,11 @@ def create_customer():
     cursor = db.cursor()
 
     try:
+        if data.get('confirm_new') is not True:
+            matches = candidates(cursor, data, username, user_can(username, 'data.view_all'))
+            if matches:
+                return jsonify({'code': 409, 'message': '公司或电话与已有客户相同，请确认是否另建',
+                                'data': {'matches': matches}})
         ext_cleaned, ext_err = validate_ext(cursor, 'customer', data.get('ext_data'))
         if ext_err:
             return jsonify({'code': 400, 'message': ext_err, 'data': None})

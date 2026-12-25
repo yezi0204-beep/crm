@@ -750,7 +750,16 @@ const saveCustomer = async () => {
         if (customerForm.id) {
           response = await api.put(`/customers/${customerForm.id}`, customerForm)
         } else {
-          response = await api.post('/customers', customerForm)
+          const draft = { ...customerForm, confirm_new: false }
+          response = await api.post('/customers', draft)
+          if (response.code === 409 && response.data?.matches) {
+            const names = response.data.matches.slice(0, 5).map(m => [m.company, m.name, '#' + m.id].filter(Boolean).join(' · '))
+            try {
+              await ElMessageBox.confirm('公司或电话相同的档案有 ' + names.join('；') + '。确认属于不同客户吗？',
+                '客户查重', { type: 'warning', confirmButtonText: '确认另建', cancelButtonText: '返回核对' })
+            } catch { return }
+            response = await api.post('/customers', { ...draft, confirm_new: true })
+          }
         }
         if (response.code === 200) {
           ElMessage.success('保存成功')

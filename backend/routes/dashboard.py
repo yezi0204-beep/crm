@@ -646,5 +646,44 @@ def get_dashboard_insights():
     return jsonify({'code': 200, 'message': 'success', 'data': {**data, 'cached': False}})
 
 
+@dashboard_bp.route('/api/dashboard/workbench', methods=['GET'])
+@token_required
+def workbench():
+    from .system import _open_alerts
+    from .workhours import pending_workhours
+    from services.workbench import build_workbench
+
+    username = request.current_user['username']
+    cursor = get_db().cursor()
+    alerts = _open_alerts(cursor, username, workbench=True)
+    data = build_workbench(cursor, username, alerts, pending_workhours(username))
+    return jsonify({'code': 200, 'data': data})
+
+
+@dashboard_bp.route('/api/dashboard/sales-watch', methods=['GET', 'PUT'])
+@token_required
+def sales_watch():
+    from services import sales_watch as watch
+    db = get_db()
+    username = request.current_user['username']
+    roles = db.execute("SELECT role FROM users WHERE username=? UNION "
+                       "SELECT role FROM user_roles WHERE username=?", (username, username)).fetchall()
+    if not any(r['role'] == '销售' for r in roles):
+        return jsonify(code=403, message='需要销售职责')
+    options = watch.customers(db, username, user_can(username, 'data.view_all'))
+    if request.method == 'PUT':
+        payload = request.get_json(silent=True)
+        ids = payload.get('ids') if isinstance(payload, dict) else None
+        if not isinstance(ids, list) or any(type(i) is not int or i not in options for i in ids):
+            return jsonify(code=400, message='客户权限或列表已变化，请刷新')
+        watch.save_watch(db, username, set(ids))
+        return jsonify(code=200)
+    selected = sorted(watch.read_watch(db, username).intersection(options))
+    names = sorted({options[i] for i in selected if options[i]}, key=len, reverse=True)
+    return jsonify(code=200, data=dict(
+        selected=selected, customers=[dict(id=i, name=n) for i, n in options.items() if n],
+        projects=watch.load_projects(db, names)))
+
+
 def register_routes(app):
     app.register_blueprint(dashboard_bp)

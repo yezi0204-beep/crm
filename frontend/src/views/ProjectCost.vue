@@ -380,6 +380,8 @@
 </template>
 
 <script setup>
+import { useRoute } from 'vue-router'
+const route = useRoute()
 import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
@@ -911,7 +913,14 @@ const handleExport = async () => {
   finally { exporting.value = false }
 }
 
-onMounted(loadContracts)
+onMounted(async () => {
+  await loadContracts()
+  const target = contracts.value.find(c => String(c.id) === route.query.contract)
+  if (target) {
+    contractId.value = target.id
+    await onSelectContract(target.id)
+  }
+})
 </script>
 
 <style scoped>

@@ -46,7 +46,7 @@ def collect_due_intelligence():
             due = True
             if source.get('last_scraped_at'):
                 try:
-                    last = datetime.strptime(source['last_scraped_at'], '%Y-%m-%d %H:%M:%S')
+                    last = datetime.fromisoformat(str(source['last_scraped_at']))
                     interval = timedelta(hours=int(source.get('interval_hours', 24) or 24))
                     due = (now - last) >= interval
                 except Exception:
@@ -64,6 +64,7 @@ def collect_due_intelligence():
 
     # ---- 第2步：逐个网络采集（不持任何 DB 锁）----
     collected_items = []  # [(source_id, item), ...]
+    attempted_topics = set()
     for source in due_sources:
         try:
             from collectors import get_collector
@@ -88,6 +89,9 @@ def collect_due_intelligence():
                 'category': source.get('category') or '',
             }
             collector = collector_cls(source_dict, config)
+            if parser_type == 'public_tenders':
+                # 即便网站限流或没有命中，也按订阅间隔重试。
+                attempted_topics.add(source['id'])
             items = collector.collect()
 
             # 抓取详情页（限前 max_detail 个，避免耗时过长）
@@ -101,7 +105,7 @@ def collect_due_intelligence():
         except Exception as e:
             logger.error(f"情报源「{source.get('name')}」采集失败: {e}")
 
-    if not collected_items:
+    if not collected_items and not attempted_topics:
         return 0
 
     # ---- 第3步：逐个短事务写入（毫秒级锁）----
@@ -179,7 +183,7 @@ def collect_due_intelligence():
                 logger.error(f"情报入库失败: {e}")
 
         # 更新源的最后采集时间
-        source_ids = set(sid for sid, _ in collected_items)
+        source_ids = attempted_topics | {sid for sid, _ in collected_items}
         for sid in source_ids:
             wcur.execute("UPDATE lead_sources SET last_scraped_at=CURRENT_TIMESTAMP WHERE id=?", (sid,))
 
